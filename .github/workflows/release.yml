@@ -1,0 +1,38 @@
+# Push a tag like v1.0.1 and GitHub builds the .exe and publishes the release.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check the tag matches core/version.py
+        shell: bash
+        run: |
+          v=$(python -c "from core.version import APP_VERSION as v; print(v)")
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME but APP_VERSION is $v"; exit 1; }
+      - run: pip install -r requirements-build.txt
+      - run: python build.py
+      - name: Smoke test the .exe
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/Jarvis.exe --selftest -Wait -PassThru
+          Get-Content "$env:LOCALAPPDATA/Jarvis/jarvis.log" -ErrorAction SilentlyContinue
+          exit $p.ExitCode
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if [ -f RELEASE_NOTES.md ]; then
+            gh release create "$GITHUB_REF_NAME" dist/Jarvis.exe dist/Jarvis-source.zip --title "Jarvis $GITHUB_REF_NAME — Christmas UI & Smooth Animations" --notes-file RELEASE_NOTES.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/Jarvis.exe dist/Jarvis-source.zip --title "Jarvis $GITHUB_REF_NAME" --generate-notes
+          fi
