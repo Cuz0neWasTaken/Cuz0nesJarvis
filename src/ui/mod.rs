@@ -37,9 +37,11 @@ struct UiShared {
     content_seq: AtomicU32,
     current_file: Mutex<Option<String>>,
     needs_setup: AtomicBool,
+    lock_in_mode: AtomicBool,
     phone_connected: AtomicBool,
     camera_jpeg: Mutex<Option<Vec<u8>>>,
     camera_active: AtomicBool,
+    camera_seq: AtomicU32,
     metrics: Mutex<SysSnapshot>,
     text_tx: mpsc::UnboundedSender<String>,
     interrupt_tx: mpsc::UnboundedSender<()>,
@@ -68,9 +70,11 @@ impl UiBridge {
                 content_seq: AtomicU32::new(0),
                 current_file: Mutex::new(None),
                 needs_setup: AtomicBool::new(!config_manager::is_configured()),
+                lock_in_mode: AtomicBool::new(false),
                 phone_connected: AtomicBool::new(false),
                 camera_jpeg: Mutex::new(None),
                 camera_active: AtomicBool::new(false),
+                camera_seq: AtomicU32::new(0),
                 metrics: Mutex::new(SysSnapshot::default()),
                 text_tx,
                 interrupt_tx,
@@ -182,6 +186,14 @@ impl UiBridge {
         self.inner.needs_setup.store(false, Ordering::Relaxed);
     }
 
+    pub fn is_lock_in_mode(&self) -> bool {
+        self.inner.lock_in_mode.load(Ordering::Relaxed)
+    }
+
+    pub fn set_lock_in_mode(&self, enabled: bool) {
+        self.inner.lock_in_mode.store(enabled, Ordering::Relaxed);
+    }
+
     pub fn notify_phone_connected(&self) {
         self.inner.phone_connected.store(true, Ordering::Relaxed);
         self.write_log("SYS: Phone connected via Remote Dashboard.");
@@ -193,6 +205,7 @@ impl UiBridge {
 
     pub fn show_camera_frame(&self, jpeg: Vec<u8>) {
         *self.inner.camera_jpeg.lock() = Some(jpeg);
+        self.inner.camera_seq.fetch_add(1, Ordering::Relaxed);
         self.inner.camera_active.store(true, Ordering::Relaxed);
     }
 
@@ -206,6 +219,20 @@ impl UiBridge {
             self.inner.camera_active.load(Ordering::Relaxed),
             self.inner.camera_jpeg.lock().clone(),
         )
+    }
+
+    pub fn take_camera_frame_if_newer(&self, last_seq: &mut u32) -> (bool, Option<Vec<u8>>) {
+        let active = self.inner.camera_active.load(Ordering::Relaxed);
+        if !active {
+            return (false, None);
+        }
+        let seq = self.inner.camera_seq.load(Ordering::Relaxed);
+        if seq != *last_seq {
+            *last_seq = seq;
+            (true, self.inner.camera_jpeg.lock().clone())
+        } else {
+            (true, None)
+        }
     }
 
     pub fn update_metrics(&self, snap: SysSnapshot) {

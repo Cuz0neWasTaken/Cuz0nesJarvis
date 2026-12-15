@@ -8,38 +8,49 @@ use serde_json::json;
 use crate::actions::web_search;
 use crate::memory::memory_manager;
 
-const BLOCKED: &[&str] = &[
-    "bitcoin",
-    "ethereum",
-    "dogecoin",
-    "solana",
-    "binance",
-    "nft",
-    "blockchain",
-    "defi",
-    "altcoin",
-    "memecoin",
-    "coin",
-    "token",
-    "crypto",
-    "kripto",
-    "cripto",
-    "krypto",
-    "крипто",
-    "仮想通貨",
-    "暗号資産",
-    "cryptocurrency",
-];
+const BLOCKED_CJK_OR_CYR: &[&str] = &["крипто", "仮想通貨", "暗号資産"];
 
-fn slugify(topic: &str) -> String {
-    let re = Regex::new(r"[^a-z0-9]+").unwrap();
-    let lower = topic.trim().to_lowercase();
-    let s = re.replace_all(&lower, "_");
-    s.chars()
-        .take(40)
-        .collect::<String>()
-        .trim_matches('_')
-        .to_string()
+pub(crate) fn is_blocked_topic(topic: &str) -> bool {
+    let tl = topic.to_lowercase();
+    if BLOCKED_CJK_OR_CYR.iter().any(|b| tl.contains(b)) {
+        return true;
+    }
+    let re = Regex::new(
+        r"\b(bitcoin|btc|ethereum|eth|dogecoin|solana|binance|nft|blockchain|defi|altcoin|memecoin|crypto|cryptocurrency|kripto|cripto|krypto|stock|stocks|nasdaq|nyse|forex|s&p)\b",
+    )
+    .unwrap();
+    re.is_match(&tl)
+}
+
+pub(crate) fn slugify(topic: &str) -> String {
+    let trimmed = topic.trim().to_lowercase();
+    let mut cleaned = String::new();
+    let mut last_us = false;
+    for ch in trimmed.chars() {
+        if ch.is_alphanumeric() {
+            cleaned.push(ch);
+            last_us = false;
+        } else if !last_us && !cleaned.is_empty() {
+            cleaned.push('_');
+            last_us = true;
+        }
+    }
+    let base: String = cleaned.trim_matches('_').chars().take(36).collect();
+    // Add short deterministic hash suffix when topic is empty/non-ASCII or long so distinct topics never collide.
+    if base.is_empty() || !trimmed.is_ascii() || trimmed.chars().count() > 36 {
+        let mut h: u32 = 2166136261;
+        for b in trimmed.as_bytes() {
+            h ^= *b as u32;
+            h = h.wrapping_mul(16777619);
+        }
+        if base.is_empty() {
+            format!("topic_{h:08x}")
+        } else {
+            format!("{base}_{h:08x}")
+        }
+    } else {
+        base
+    }
 }
 
 pub fn add_monitor(topic: &str) -> String {
@@ -47,8 +58,7 @@ pub fn add_monitor(topic: &str) -> String {
     if t.is_empty() {
         return "Please specify a topic to monitor.".to_string();
     }
-    let tl = t.to_lowercase();
-    if BLOCKED.iter().any(|b| tl.contains(b)) {
+    if is_blocked_topic(t) {
         return "I don't monitor crypto or financial topics.".to_string();
     }
     let slug = slugify(t);
@@ -183,4 +193,18 @@ pub async fn check_all() -> Vec<String> {
         });
     }
     alerts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitor_filter_word_boundaries_and_unicode_slugs() {
+        assert!(!is_blocked_topic("coin collecting"));
+        assert!(!is_blocked_topic("OAuth token rotation"));
+        assert!(is_blocked_topic("bitcoin price today"));
+        assert_ne!(slugify("İstanbul hava"), slugify("Москва погода"));
+        assert!(!slugify("日本語ニュース").is_empty());
+    }
 }

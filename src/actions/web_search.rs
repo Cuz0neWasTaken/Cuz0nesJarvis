@@ -16,16 +16,49 @@ pub struct SearchItem {
     pub source: String,
 }
 
+pub(crate) fn decode_html_entities(s: &str) -> String {
+    let decoded = s
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lsquo;", "\u{2018}")
+        .replace("&rsquo;", "\u{2019}")
+        .replace("&ldquo;", "\u{201C}")
+        .replace("&rdquo;", "\u{201D}")
+        .replace("&ndash;", "\u{2013}")
+        .replace("&mdash;", "\u{2014}")
+        .replace("&hellip;", "...")
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">");
+
+    // Numeric decimal &#NNN; and hex &#xHHH; references
+    let re_dec = Regex::new(r"&#(\d{1,7});").unwrap();
+    let after_dec = re_dec.replace_all(&decoded, |caps: &regex::Captures| {
+        caps[1]
+            .parse::<u32>()
+            .ok()
+            .and_then(char::from_u32)
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| caps[0].to_string())
+    });
+    let re_hex = Regex::new(r"(?i)&#x([0-9a-f]{1,6});").unwrap();
+    let after_hex = re_hex.replace_all(&after_dec, |caps: &regex::Captures| {
+        u32::from_str_radix(&caps[1], 16)
+            .ok()
+            .and_then(char::from_u32)
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| caps[0].to_string())
+    });
+    // Decode &amp; last so double-encoded strings decode cleanly once.
+    after_hex.replace("&amp;", "&")
+}
+
 fn strip_html(s: &str) -> String {
     let re_tag = Regex::new(r"<[^>]+>").unwrap();
     let plain = re_tag.replace_all(s, "");
-    plain
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#x27;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&nbsp;", " ")
+    decode_html_entities(&plain)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -279,4 +312,19 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
         ui.show_content(&panel_title, &result);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_entities_decode_apostrophes_and_quotes() {
+        let raw = "It&#39;s &apos;fine&apos; &amp; &ldquo;great&rdquo;&mdash;don&rsquo;t skip &#x27;hex&#x27;";
+        let dec = decode_html_entities(raw);
+        assert_eq!(
+            dec,
+            "It's 'fine' & \u{201C}great\u{201D}\u{2014}don\u{2019}t skip 'hex'"
+        );
+    }
 }

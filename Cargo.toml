@@ -1,6 +1,6 @@
 [package]
 name = "jarvis"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 description = "J.A.R.V.I.S — Uncapped-FPS Rust AI Assistant with Christmas Theme, Smooth Animations & Silent Pre-Launch Auto-Updater"
 

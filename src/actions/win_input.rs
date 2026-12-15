@@ -1,27 +1,45 @@
 //! Native Windows Win32 input, clipboard, audio volume, window focus, and registry helpers.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8,
-    VK_F9, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR,
+    KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
+    VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10,
+    VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT,
+    VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU,
+    VK_NEXT, VK_OEM_2, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR,
     VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN,
     VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
-    SendMessageW, SetCursorPos, SetForegroundWindow, ShowWindow, SM_CXSCREEN, SM_CYSCREEN,
-    SW_RESTORE,
+    EnumWindows, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, SendMessageW,
+    SetCursorPos, SetForegroundWindow, ShowWindow, SW_RESTORE,
 };
+
+static INTERNAL_PASTE_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn mark_internal_paste(window_ms: u64) {
+    INTERNAL_PASTE_UNTIL_MS.store(now_epoch_ms().saturating_add(window_ms), Ordering::Relaxed);
+}
+
+pub fn is_internal_paste_active() -> bool {
+    now_epoch_ms() <= INTERNAL_PASTE_UNTIL_MS.load(Ordering::Relaxed)
+}
 
 pub fn clipboard_get() -> anyhow::Result<String> {
     let mut cb = arboard::Clipboard::new()?;
@@ -35,10 +53,16 @@ pub fn clipboard_set(text: &str) -> anyhow::Result<()> {
 }
 
 pub fn paste_text(text: &str) {
+    mark_internal_paste(2500);
+    let previous = clipboard_get().ok();
     if clipboard_set(text).is_ok() {
         thread::sleep(Duration::from_millis(130));
         hotkey(&["ctrl", "v"]);
-        thread::sleep(Duration::from_millis(90));
+        thread::sleep(Duration::from_millis(120));
+        if let Some(prev_txt) = previous {
+            mark_internal_paste(1500);
+            let _ = clipboard_set(&prev_txt);
+        }
     } else {
         type_unicode(text, 25);
     }
@@ -78,6 +102,14 @@ fn key_to_vk(name: &str) -> Option<VIRTUAL_KEY> {
         "volumeup" | "volume_up" => VK_VOLUME_UP,
         "volumedown" | "volume_down" => VK_VOLUME_DOWN,
         "volumemute" | "volume_mute" | "mute" => VK_VOLUME_MUTE,
+        "media_play_pause" | "playpause" | "play_pause" => VK_MEDIA_PLAY_PAUSE,
+        "media_next" | "nexttrack" | "next_track" => VK_MEDIA_NEXT_TRACK,
+        "media_prev" | "prevtrack" | "prev_track" => VK_MEDIA_PREV_TRACK,
+        "capslock" | "caps_lock" => VK_CAPITAL,
+        "insert" | "ins" => VK_INSERT,
+        "comma" | "," => VK_OEM_COMMA,
+        "period" | "." => VK_OEM_PERIOD,
+        "slash" | "/" => VK_OEM_2,
         "+" | "=" | "plus" | "equal" => VK_OEM_PLUS,
         "-" | "minus" => VK_OEM_MINUS,
         "f1" => VK_F1,
@@ -282,24 +314,11 @@ pub fn mouse_drag(x1: i32, y1: i32, x2: i32, y2: i32) {
         SendInput(&[down], std::mem::size_of::<INPUT>() as i32);
 
         let steps = 20;
-        let sw = GetSystemMetrics(SM_CXSCREEN).max(1);
-        let sh = GetSystemMetrics(SM_CYSCREEN).max(1);
         for i in 1..=steps {
             let t = i as f32 / steps as f32;
-            let cx = x1 as f32 + (x2 - x1) as f32 * t;
-            let cy = y1 as f32 + (y2 - y1) as f32 * t;
-            let mv = INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        dx: ((cx * 65535.0) / sw as f32) as i32,
-                        dy: ((cy * 65535.0) / sh as f32) as i32,
-                        dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
-                        ..Default::default()
-                    },
-                },
-            };
-            SendInput(&[mv], std::mem::size_of::<INPUT>() as i32);
+            let cx = (x1 as f32 + (x2 - x1) as f32 * t).round() as i32;
+            let cy = (y1 as f32 + (y2 - y1) as f32 * t).round() as i32;
+            let _ = SetCursorPos(cx, cy);
             thread::sleep(Duration::from_millis(16));
         }
 
@@ -408,6 +427,20 @@ pub fn sleep_display() {
     }
 }
 
+#[cfg(windows)]
+struct ComGuard(bool);
+
+#[cfg(windows)]
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
 pub fn set_master_volume_pct(pct: u8) -> anyhow::Result<()> {
     let clamped = pct.min(100) as f32 / 100.0;
     #[cfg(windows)]
@@ -420,7 +453,8 @@ pub fn set_master_volume_pct(pct: u8) -> anyhow::Result<()> {
             CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
         };
 
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _com = ComGuard(hr.is_ok());
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
@@ -431,6 +465,33 @@ pub fn set_master_volume_pct(pct: u8) -> anyhow::Result<()> {
     #[cfg(not(windows))]
     {
         let _ = clamped;
+        Ok(())
+    }
+}
+
+pub fn set_master_mute(mute: bool) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+        use windows::Win32::Media::Audio::{
+            eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
+        };
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+        };
+
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _com = ComGuard(hr.is_ok());
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let vol: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+        vol.SetMute(BOOL::from(mute), std::ptr::null())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = mute;
         Ok(())
     }
 }

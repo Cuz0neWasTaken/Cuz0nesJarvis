@@ -1,7 +1,9 @@
-//! Complete 4-preset Holiday Theme system matching `theme/christmas_theme.py`
-//! with HSV HueWheel live accent retheming and smooth RGB color interpolation.
+//! Classic `ui.py` JARVIS palette + HSV HueWheel live accent retheming,
+//! Christmas Theme mode toggle, Lock-In full-red palette, and smooth RGB interpolation.
 
 use egui::Color32;
+
+pub const DEFAULT_UI_COLOR: &str = "#00d4ff";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
@@ -40,36 +42,20 @@ pub struct PresetMeta {
 
 pub const PRESETS: &[PresetMeta] = &[
     PresetMeta {
-        id: "north_pole",
-        name: "North Pole",
-        badge: "❄",
-        is_christmas: true,
-        preview: Color32::from_rgb(0xff, 0x4d, 0x5e),
-        accent: Color32::from_rgb(0xff, 0xd1, 0x66),
-    },
-    PresetMeta {
-        id: "evergreen_frost",
-        name: "Evergreen",
-        badge: "★",
-        is_christmas: true,
-        preview: Color32::from_rgb(0x5c, 0xe1, 0xe6),
-        accent: Color32::from_rgb(0x22, 0xc5, 0x5e),
-    },
-    PresetMeta {
-        id: "winter_wonderland",
-        name: "Wonderland",
-        badge: "✦",
-        is_christmas: true,
-        preview: Color32::from_rgb(0x7d, 0xd3, 0xfc),
-        accent: Color32::from_rgb(0xfc, 0xd3, 0x4d),
-    },
-    PresetMeta {
         id: "classic_jarvis",
-        name: "Classic",
+        name: "Classic JARVIS",
         badge: "◈",
         is_christmas: false,
         preview: Color32::from_rgb(0x00, 0xd4, 0xff),
         accent: Color32::from_rgb(0xff, 0x6b, 0x00),
+    },
+    PresetMeta {
+        id: "christmas",
+        name: "Christmas Theme",
+        badge: "❄",
+        is_christmas: true,
+        preview: Color32::from_rgb(0x00, 0xd4, 0xff),
+        accent: Color32::from_rgb(0xff, 0xd1, 0x66),
     },
 ];
 
@@ -144,111 +130,49 @@ pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> Color32 {
 }
 
 pub fn is_christmas_preset(id: &str) -> bool {
-    id != "classic_jarvis"
+    matches!(
+        id,
+        "christmas" | "north_pole" | "evergreen_frost" | "winter_wonderland"
+    )
 }
 
-pub fn preset_palette(id: &str) -> Palette {
-    match id {
-        "evergreen_frost" => Palette {
-            bg: Color32::from_rgb(0x04, 0x0e, 0x0d),
-            panel: Color32::from_rgb(0x07, 0x18, 0x16),
-            panel2: Color32::from_rgb(0x0a, 0x22, 0x1f),
-            border: Color32::from_rgb(0x16, 0x4b, 0x44),
-            border_b: Color32::from_rgb(0x28, 0x7c, 0x70),
-            border_a: Color32::from_rgb(0x1d, 0x5c, 0x54),
-            pri: Color32::from_rgb(0x5c, 0xe1, 0xe6),
-            pri_dim: Color32::from_rgb(0x26, 0x85, 0x8b),
-            pri_gho: Color32::from_rgb(0x0c, 0x2f, 0x33),
-            acc: Color32::from_rgb(0xff, 0xd1, 0x66),
-            acc2: Color32::from_rgb(0xff, 0xe6, 0x99),
-            green: Color32::from_rgb(0x22, 0xc5, 0x5e),
-            green_d: Color32::from_rgb(0x15, 0x80, 0x3d),
-            red: Color32::from_rgb(0xff, 0x4d, 0x5e),
-            muted_c: Color32::from_rgb(0xff, 0x5c, 0x7c),
-            text: Color32::from_rgb(0xe8, 0xfc, 0xff),
-            text_dim: Color32::from_rgb(0x5f, 0x9f, 0x9a),
-            text_med: Color32::from_rgb(0x95, 0xd4, 0xd0),
-            white: Color32::WHITE,
-            dark: Color32::from_rgb(0x03, 0x0b, 0x0a),
-            bar_bg: Color32::from_rgb(0x0a, 0x24, 0x20),
-        },
-        "winter_wonderland" => Palette {
-            bg: Color32::from_rgb(0x04, 0x09, 0x14),
-            panel: Color32::from_rgb(0x08, 0x11, 0x24),
-            panel2: Color32::from_rgb(0x0c, 0x19, 0x33),
-            border: Color32::from_rgb(0x1c, 0x3b, 0x66),
-            border_b: Color32::from_rgb(0x32, 0x64, 0xa8),
-            border_a: Color32::from_rgb(0x24, 0x4b, 0x80),
-            pri: Color32::from_rgb(0x7d, 0xd3, 0xfc),
-            pri_dim: Color32::from_rgb(0x38, 0x84, 0xb8),
-            pri_gho: Color32::from_rgb(0x10, 0x28, 0x4a),
-            acc: Color32::from_rgb(0xfc, 0xd3, 0x4d),
-            acc2: Color32::from_rgb(0xfe, 0xf0, 0x8a),
-            green: Color32::from_rgb(0x34, 0xd3, 0x99),
-            green_d: Color32::from_rgb(0x10, 0xb9, 0x81),
-            red: Color32::from_rgb(0xf8, 0x71, 0x71),
-            muted_c: Color32::from_rgb(0xfb, 0x71, 0x85),
-            text: Color32::from_rgb(0xf0, 0xf9, 0xff),
-            text_dim: Color32::from_rgb(0x6c, 0x94, 0xc2),
-            text_med: Color32::from_rgb(0xa5, 0xc8, 0xeb),
-            white: Color32::WHITE,
-            dark: Color32::from_rgb(0x03, 0x07, 0x10),
-            bar_bg: Color32::from_rgb(0x0b, 0x1b, 0x38),
-        },
-        "classic_jarvis" => Palette {
-            bg: Color32::from_rgb(0x00, 0x06, 0x0a),
-            panel: Color32::from_rgb(0x01, 0x0d, 0x14),
-            panel2: Color32::from_rgb(0x01, 0x0f, 0x18),
-            border: Color32::from_rgb(0x0d, 0x33, 0x47),
-            border_b: Color32::from_rgb(0x1a, 0x5c, 0x7a),
-            border_a: Color32::from_rgb(0x0f, 0x40, 0x60),
-            pri: Color32::from_rgb(0x00, 0xd4, 0xff),
-            pri_dim: Color32::from_rgb(0x00, 0x7a, 0x99),
-            pri_gho: Color32::from_rgb(0x00, 0x1f, 0x2e),
-            acc: Color32::from_rgb(0xff, 0x6b, 0x00),
-            acc2: Color32::from_rgb(0xff, 0xcc, 0x00),
-            green: Color32::from_rgb(0x00, 0xff, 0x88),
-            green_d: Color32::from_rgb(0x00, 0xaa, 0x55),
-            red: Color32::from_rgb(0xff, 0x33, 0x55),
-            muted_c: Color32::from_rgb(0xff, 0x33, 0x66),
-            text: Color32::from_rgb(0x8f, 0xfc, 0xff),
-            text_dim: Color32::from_rgb(0x3a, 0x8a, 0x9a),
-            text_med: Color32::from_rgb(0x5a, 0xb8, 0xcc),
-            white: Color32::from_rgb(0xd8, 0xf8, 0xff),
-            dark: Color32::from_rgb(0x00, 0x0d, 0x14),
-            bar_bg: Color32::from_rgb(0x01, 0x15, 0x20),
-        },
-        // Default: "north_pole"
-        _ => Palette {
-            bg: Color32::from_rgb(0x05, 0x0c, 0x0a),
-            panel: Color32::from_rgb(0x08, 0x14, 0x10),
-            panel2: Color32::from_rgb(0x0c, 0x1d, 0x18),
-            border: Color32::from_rgb(0x1a, 0x45, 0x38),
-            border_b: Color32::from_rgb(0x2b, 0x6e, 0x59),
-            border_a: Color32::from_rgb(0x20, 0x54, 0x44),
-            pri: Color32::from_rgb(0xff, 0x4d, 0x5e),
-            pri_dim: Color32::from_rgb(0xa8, 0x28, 0x38),
-            pri_gho: Color32::from_rgb(0x2a, 0x0b, 0x12),
-            acc: Color32::from_rgb(0xff, 0xd1, 0x66),
-            acc2: Color32::from_rgb(0xff, 0xe6, 0x99),
-            green: Color32::from_rgb(0x2e, 0xe6, 0x8a),
-            green_d: Color32::from_rgb(0x19, 0x9e, 0x5b),
-            red: Color32::from_rgb(0xff, 0x38, 0x55),
-            muted_c: Color32::from_rgb(0xff, 0x5c, 0x7c),
-            text: Color32::from_rgb(0xed, 0xf9, 0xff),
-            text_dim: Color32::from_rgb(0x6f, 0xa3, 0x9a),
-            text_med: Color32::from_rgb(0x9f, 0xd4, 0xc8),
-            white: Color32::WHITE,
-            dark: Color32::from_rgb(0x04, 0x0a, 0x08),
-            bar_bg: Color32::from_rgb(0x0d, 0x22, 0x1c),
-        },
+pub fn classic_jarvis_palette() -> Palette {
+    Palette {
+        bg: Color32::from_rgb(0x00, 0x06, 0x0a),
+        panel: Color32::from_rgb(0x01, 0x0d, 0x14),
+        panel2: Color32::from_rgb(0x01, 0x0f, 0x18),
+        border: Color32::from_rgb(0x0d, 0x33, 0x47),
+        border_b: Color32::from_rgb(0x1a, 0x5c, 0x7a),
+        border_a: Color32::from_rgb(0x0f, 0x40, 0x60),
+        pri: Color32::from_rgb(0x00, 0xd4, 0xff),
+        pri_dim: Color32::from_rgb(0x00, 0x7a, 0x99),
+        pri_gho: Color32::from_rgb(0x00, 0x1f, 0x2e),
+        acc: Color32::from_rgb(0xff, 0x6b, 0x00),
+        acc2: Color32::from_rgb(0xff, 0xcc, 0x00),
+        green: Color32::from_rgb(0x00, 0xff, 0x88),
+        green_d: Color32::from_rgb(0x00, 0xaa, 0x55),
+        red: Color32::from_rgb(0xff, 0x33, 0x55),
+        muted_c: Color32::from_rgb(0xff, 0x33, 0x66),
+        text: Color32::from_rgb(0x8f, 0xfc, 0xff),
+        text_dim: Color32::from_rgb(0x3a, 0x8a, 0x9a),
+        text_med: Color32::from_rgb(0x5a, 0xb8, 0xcc),
+        white: Color32::from_rgb(0xd8, 0xf8, 0xff),
+        dark: Color32::from_rgb(0x00, 0x0d, 0x14),
+        bar_bg: Color32::from_rgb(0x01, 0x15, 0x20),
     }
 }
 
+pub fn preset_palette(id: &str) -> Palette {
+    let _ = id;
+    classic_jarvis_palette()
+}
+
 impl Palette {
-    /// Hue-shift primary accent while keeping status colors intact.
+    /// Hue-shift all 15 `ui.py` `_HUE_LINKED` colors from the Classic JARVIS palette
+    /// while keeping status colors (`acc`, `acc2`, `green`, `green_d`, `red`, `muted_c`) intact.
     pub fn with_custom_accent(&self, accent: Color32) -> Self {
-        let (base_h, _, _) = rgb_to_hsv(self.pri);
+        let base = classic_jarvis_palette();
+        let (base_h, _, _) = rgb_to_hsv(base.pri);
         let (acc_h, acc_s, _) = rgb_to_hsv(accent);
         let dh = acc_h - base_h;
         let grey = acc_s < 0.08;
@@ -260,13 +184,49 @@ impl Palette {
             hsv_to_rgb((h + dh).rem_euclid(1.0), s, v)
         };
         let mut out = *self;
+        out.bg = shift(base.bg);
+        out.panel = shift(base.panel);
+        out.panel2 = shift(base.panel2);
+        out.border = shift(base.border);
+        out.border_b = shift(base.border_b);
+        out.border_a = shift(base.border_a);
         out.pri = accent;
-        out.pri_dim = shift(self.pri_dim);
-        out.pri_gho = shift(self.pri_gho);
-        out.border = shift(self.border);
-        out.border_b = shift(self.border_b);
-        out.border_a = shift(self.border_a);
+        out.pri_dim = shift(base.pri_dim);
+        out.pri_gho = shift(base.pri_gho);
+        out.text = shift(base.text);
+        out.text_dim = shift(base.text_dim);
+        out.text_med = shift(base.text_med);
+        out.white = shift(base.white);
+        out.dark = shift(base.dark);
+        out.bar_bg = shift(base.bar_bg);
         out
+    }
+
+    /// Full dramatic red Lock-In Mode palette.
+    pub fn lock_in_red() -> Self {
+        Self {
+            bg: Color32::from_rgb(0x0f, 0x00, 0x02),
+            panel: Color32::from_rgb(0x1a, 0x00, 0x04),
+            panel2: Color32::from_rgb(0x24, 0x01, 0x07),
+            border: Color32::from_rgb(0x6e, 0x08, 0x14),
+            border_b: Color32::from_rgb(0xc4, 0x12, 0x26),
+            border_a: Color32::from_rgb(0x8c, 0x0b, 0x1a),
+            pri: Color32::from_rgb(0xff, 0x1a, 0x2b),
+            pri_dim: Color32::from_rgb(0xb8, 0x0f, 0x1e),
+            pri_gho: Color32::from_rgb(0x3d, 0x04, 0x0a),
+            acc: Color32::from_rgb(0xff, 0x2e, 0x3b),
+            acc2: Color32::from_rgb(0xff, 0x55, 0x60),
+            green: Color32::from_rgb(0xff, 0x2a, 0x38),
+            green_d: Color32::from_rgb(0xb8, 0x11, 0x1e),
+            red: Color32::from_rgb(0xff, 0x00, 0x19),
+            muted_c: Color32::from_rgb(0xff, 0x33, 0x44),
+            text: Color32::from_rgb(0xff, 0xb3, 0xba),
+            text_dim: Color32::from_rgb(0xa8, 0x40, 0x4a),
+            text_med: Color32::from_rgb(0xe0, 0x6c, 0x77),
+            white: Color32::from_rgb(0xff, 0xe6, 0xe9),
+            dark: Color32::from_rgb(0x14, 0x00, 0x03),
+            bar_bg: Color32::from_rgb(0x2a, 0x02, 0x08),
+        }
     }
 
     pub fn lerp(&self, other: &Self, t: f32) -> Self {

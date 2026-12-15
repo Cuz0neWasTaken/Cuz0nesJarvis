@@ -1,7 +1,6 @@
 //! 1:1 port of `actions/computer_settings.py` (all 59 actions + parameterized actions + dangerous guard + Gemini fallback).
 
 use std::process::Command;
-use std::thread;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -108,13 +107,17 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
 
     // Dangerous action confirmation guard
     if matches!(raw_action.as_str(), "restart" | "shutdown") {
+        let confirmed_bool = params
+            .get("confirmed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let conf = params
             .get("confirmed")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim()
             .to_lowercase();
-        if !matches!(conf.as_str(), "yes" | "true" | "1" | "confirm") {
+        if !confirmed_bool && !matches!(conf.as_str(), "yes" | "true" | "1" | "confirm") {
             return format!(
                 "This will {raw_action} the computer. Please confirm by calling again with confirmed=yes."
             );
@@ -124,7 +127,13 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
     let action = raw_action.as_str();
     match action {
         "volume_set" => {
-            let v: u8 = value_str.trim().parse::<i32>().unwrap_or(50).clamp(0, 100) as u8;
+            let v: u8 = value_str
+                .trim()
+                .trim_end_matches('%')
+                .trim()
+                .parse::<i32>()
+                .unwrap_or(50)
+                .clamp(0, 100) as u8;
             match win_input::set_master_volume_pct(v) {
                 Ok(()) => format!("Volume set to {v}%."),
                 Err(e) => format!("Could not set volume: {e}"),
@@ -157,7 +166,7 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
                 })
                 .unwrap_or(false);
             if press_enter {
-                thread::sleep(Duration::from_millis(100));
+                tokio::time::sleep(Duration::from_millis(100)).await;
                 win_input::press_key("enter");
             }
             let preview: String = txt.chars().take(80).collect();
@@ -184,7 +193,7 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
             let n = value_str.trim().parse::<u32>().unwrap_or(1).max(1).min(20);
             for _ in 0..n {
                 win_input::press_key("f5");
-                thread::sleep(Duration::from_millis(800));
+                tokio::time::sleep(Duration::from_millis(800)).await;
             }
             format!("Reloaded {n} time(s).")
         }
@@ -201,20 +210,32 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
         "volume_up" => {
             for _ in 0..5 {
                 win_input::press_key("volumeup");
-                thread::sleep(Duration::from_millis(30));
+                tokio::time::sleep(Duration::from_millis(30)).await;
             }
             "Done: volume_up.".to_string()
         }
         "volume_down" => {
             for _ in 0..5 {
                 win_input::press_key("volumedown");
-                thread::sleep(Duration::from_millis(30));
+                tokio::time::sleep(Duration::from_millis(30)).await;
             }
             "Done: volume_down.".to_string()
         }
-        "mute" | "unmute" | "toggle_mute" => {
+        "mute" => {
+            if win_input::set_master_mute(true).is_err() {
+                win_input::press_key("volumemute");
+            }
+            "Done: mute.".to_string()
+        }
+        "unmute" => {
+            if win_input::set_master_mute(false).is_err() {
+                win_input::press_key("volumemute");
+            }
+            "Done: unmute.".to_string()
+        }
+        "toggle_mute" => {
             win_input::press_key("volumemute");
-            format!("Done: {action}.")
+            "Done: toggle_mute.".to_string()
         }
         "brightness_up" => {
             adjust_brightness(10);

@@ -133,7 +133,7 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
         .map(|r| format!("+returning+{r}"))
         .unwrap_or_default();
     let url = format!(
-        "https://www.google.com/travel/flights?q=Flights+from+{}+to+{}+on+{}{ret_part}&tfs=CBwQAhoeEgoyMDI1LTAzLTE1agcIARIDSVNUcgcIARIDTEhS&curr=USD&cabin={cabin_code}&adults={passengers}",
+        "https://www.google.com/travel/flights?q=Flights+from+{}+to+{}+on+{}{ret_part}&curr=USD&cabin={cabin_code}&adults={passengers}",
         urlencoding::encode(origin),
         urlencoding::encode(destination),
         date
@@ -177,7 +177,7 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
     }
 
     let mut spoken = format!("Here are the top flights from {origin} to {destination} on {date}, sir.");
-    let mut cheapest_price = u64::MAX;
+    let mut cheapest_price = f64::INFINITY;
     let mut cheapest_desc = String::new();
     let mut report = format!(
         "JARVIS Flight Report\nRoute: {origin} → {destination}\nDate: {date}\nPassengers: {passengers}\n{}\n",
@@ -210,9 +210,13 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
             "{}. {airline} | {dep} → {arr} ({dur}) | {stops_txt} | {price_txt}\n",
             i + 1
         ));
-        let digits: String = price.chars().filter(|c| c.is_ascii_digit()).collect();
-        if let Ok(p) = digits.parse::<u64>() {
-            if p < cheapest_price {
+        // Preserve decimal points (`$1,234.50` -> `1234.50`) for accurate cheapest comparison.
+        let num_str: String = price
+            .chars()
+            .filter(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        if let Ok(p) = num_str.parse::<f64>() {
+            if p > 0.0 && p < cheapest_price {
                 cheapest_price = p;
                 cheapest_desc = format!(" The cheapest option is {airline} at {price} {cur}.");
             }
@@ -222,11 +226,19 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
     ui.show_content(&format!("FLIGHTS: {origin} → {destination}"), &report);
 
     if save {
+        let clean_seg = |s: &str| -> String {
+            let out: String = s
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            let trimmed = out.trim_matches('_');
+            if trimmed.is_empty() { "loc".into() } else { trimmed.into() }
+        };
         let ts = Local::now().format("%Y%m%d_%H%M%S");
         let fname = format!(
             "flights_{}_{}_{ts}.txt",
-            origin.replace(' ', "_"),
-            destination.replace(' ', "_")
+            clean_seg(origin),
+            clean_seg(destination)
         );
         let p = desktop_dir().join(fname);
         let _ = std::fs::write(&p, &report);

@@ -102,22 +102,30 @@ pub fn get_ui_theme() -> String {
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "north_pole".to_string())
+        .unwrap_or_else(|| "classic_jarvis".to_string())
+}
+
+pub fn get_christmas_theme() -> bool {
+    load_config()
+        .get("christmas_theme")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+pub fn save_christmas_theme(enabled: bool) {
+    update_field("christmas_theme", Value::Bool(enabled));
 }
 
 pub fn get_ui_color() -> Option<String> {
-    let cfg = load_config();
-    let custom = cfg
-        .get("ui_color_custom")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if !custom && cfg.get("ui_theme").is_some() {
-        return None;
-    }
-    cfg.get("ui_color")
+    load_config()
+        .get("ui_color")
         .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim().to_lowercase())
         .filter(|s| s.starts_with('#') && s.len() == 7)
+}
+
+pub fn save_ui_color(hex: &str) {
+    update_field("ui_color", Value::String(hex.trim().to_lowercase()));
 }
 
 pub fn save_ui_theme(theme_id: &str, custom_hex: Option<&str>, is_custom_color: bool) {
@@ -125,7 +133,7 @@ pub fn save_ui_theme(theme_id: &str, custom_hex: Option<&str>, is_custom_color: 
     cfg.insert("ui_theme".into(), Value::String(theme_id.to_string()));
     cfg.insert("ui_color_custom".into(), Value::Bool(is_custom_color));
     if let Some(hex) = custom_hex {
-        cfg.insert("ui_color".into(), Value::String(hex.to_string()));
+        cfg.insert("ui_color".into(), Value::String(hex.trim().to_lowercase()));
     }
     save_config(&cfg);
 }

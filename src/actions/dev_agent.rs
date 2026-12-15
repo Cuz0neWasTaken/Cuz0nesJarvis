@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,10 +12,18 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::core::gemini_rest::{self, MODEL_FLASH};
-use crate::core::paths::{configure_hidden, desktop_dir, find_python};
+use crate::core::paths::{configure_hidden, configure_hidden_tokio, desktop_dir, find_python};
 use crate::ui::UiBridge;
 
 const MAX_FIX_ATTEMPTS: usize = 5;
+
+fn is_safe_relative(rel: &str) -> bool {
+    let p = Path::new(rel);
+    !rel.is_empty()
+        && !p.is_absolute()
+        && p.components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
 
 fn sanitize_project_name(raw: &str) -> String {
     let re = Regex::new(r"[^\w\-]+").unwrap();
@@ -53,7 +61,7 @@ fn has_error(out: &str) -> bool {
     .any(|k| lo.contains(k))
 }
 
-fn run_project(project_dir: &PathBuf, run_cmd: &str) -> String {
+async fn run_project(project_dir: &PathBuf, run_cmd: &str) -> String {
     let mut parts: Vec<String> = run_cmd.split_whitespace().map(String::from).collect();
     if parts.is_empty() {
         return "No run command.".to_string();
@@ -63,23 +71,26 @@ fn run_project(project_dir: &PathBuf, run_cmd: &str) -> String {
             parts[0] = py;
         }
     }
-    let mut cmd = Command::new(&parts[0]);
-    configure_hidden(&mut cmd);
+    let mut cmd = tokio::process::Command::new(&parts[0]);
+    configure_hidden_tokio(&mut cmd);
+    cmd.kill_on_drop(true);
     cmd.current_dir(project_dir);
     for a in &parts[1..] {
         cmd.arg(a);
     }
-    match cmd.output() {
-        Ok(o) => {
+    match tokio::time::timeout(Duration::from_secs(25), cmd.output()).await {
+        Ok(Ok(o)) => {
             let so = String::from_utf8_lossy(&o.stdout);
             let se = String::from_utf8_lossy(&o.stderr);
             format!("{so}\n{se}").trim().to_string()
         }
-        Err(e) => format!("Execution error: {e}"),
+        Ok(Err(e)) => format!("Execution error: {e}"),
+        Err(_) => "Execution timed out after 25s.".to_string(),
     }
 }
 
 pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send + Sync>) -> String {
+    let _ = speak; // Gemini Live already speaks the tool response.
     let desc = params
         .get("description")
         .and_then(|v| v.as_str())
@@ -157,7 +168,7 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
     for f in &files {
         let rel = f.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
         let fdesc = f.get("description").and_then(|v| v.as_str()).unwrap_or("");
-        if rel.is_empty() {
+        if !is_safe_relative(rel) {
             continue;
         }
         ui.write_log(&format!("[DevAgent] Writing {rel}..."));
@@ -191,9 +202,7 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
     }
 
     if written.is_empty() {
-        let msg = "I could not write any project files, sir.".to_string();
-        speak(msg.clone());
-        return msg;
+        return "I could not write any project files, sir.".to_string();
     }
 
     // Install Python dependencies if listed
@@ -205,13 +214,13 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
         if !dep_list.is_empty() {
             if let Some(py) = find_python() {
                 ui.write_log(&format!("[DevAgent] Installing deps: {}", dep_list.join(", ")));
-                let mut cmd = Command::new(py);
-                configure_hidden(&mut cmd);
-                let _ = cmd
-                    .current_dir(&project_dir)
+                let mut cmd = tokio::process::Command::new(py);
+                configure_hidden_tokio(&mut cmd);
+                cmd.kill_on_drop(true);
+                cmd.current_dir(&project_dir)
                     .args(["-m", "pip", "install"])
-                    .args(&dep_list)
-                    .output();
+                    .args(&dep_list);
+                let _ = tokio::time::timeout(Duration::from_secs(90), cmd.output()).await;
             }
         }
     }
@@ -229,15 +238,13 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
     let mut auto_installs = 0usize;
     for attempt in 1..=MAX_FIX_ATTEMPTS {
         ui.write_log(&format!("[DevAgent] Run attempt {attempt}/{MAX_FIX_ATTEMPTS}..."));
-        last_output = run_project(&project_dir, &run_cmd);
+        last_output = run_project(&project_dir, &run_cmd).await;
         if !has_error(&last_output) {
-            let msg = format!(
+            return format!(
                 "Project '{proj_name}' is working, sir. Built in {attempt} attempt{}. Saved to: {}\n\nOutput:\n{last_output}",
                 if attempt > 1 { "s" } else { "" },
                 project_dir.display()
             );
-            speak(msg.clone());
-            return msg;
         }
 
         // Auto-install missing Python module up to 3 times
@@ -247,11 +254,14 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
                 if let Some(py) = find_python() {
                     let pkg = cap[1].split('.').next().unwrap_or(&cap[1]).replace('_', "-");
                     ui.write_log(&format!("[DevAgent] Installing missing module: {pkg}"));
-                    let mut cmd = Command::new(py);
-                    configure_hidden(&mut cmd);
-                    if cmd
-                        .args(["-m", "pip", "install", &pkg])
-                        .output()
+                    let mut cmd = tokio::process::Command::new(py);
+                    configure_hidden_tokio(&mut cmd);
+                    cmd.kill_on_drop(true);
+                    cmd.args(["-m", "pip", "install", &pkg]);
+                    if tokio::time::timeout(Duration::from_secs(90), cmd.output())
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok())
                         .map(|o| o.status.success())
                         .unwrap_or(false)
                     {
@@ -265,6 +275,9 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
 
         // Fix entry point with Gemini
         let target_rel = entry_point.clone();
+        if !is_safe_relative(&target_rel) {
+            break;
+        }
         let cur_code = written.get(&target_rel).cloned().unwrap_or_default();
         let err_cut: String = last_output.chars().take(2500).collect();
         let fix_prompt = format!(
@@ -279,10 +292,8 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
     }
 
     let short: String = last_output.chars().take(600).collect();
-    let msg = format!(
+    format!(
         "I couldn't fully fix '{proj_name}' after {MAX_FIX_ATTEMPTS} attempts, sir. Project is saved at {} — open it in VSCode and check manually.\n\nLast error:\n{short}",
         project_dir.display()
-    );
-    speak(msg.clone());
-    msg
+    )
 }

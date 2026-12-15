@@ -11,6 +11,7 @@ pub mod file_controller;
 pub mod file_processor;
 pub mod flight_finder;
 pub mod game_updater;
+pub mod lock_in_mode;
 pub mod open_app;
 pub mod proactive;
 pub mod reminder;
@@ -23,9 +24,22 @@ pub mod win_input;
 pub mod youtube_video;
 
 use std::sync::Arc;
+use chrono::Local;
 use serde_json::Value;
 
 use crate::ui::UiBridge;
+
+/// Returns the live local date, time, day of week, and UTC timezone offset.
+pub fn current_time_report() -> String {
+    let now = Local::now();
+    format!(
+        "Current local time: {} ({}) | Date: {} | Timezone: UTC{}",
+        now.format("%I:%M:%S %p"),
+        now.format("%H:%M:%S"),
+        now.format("%A, %B %d, %Y"),
+        now.format("%:z")
+    )
+}
 
 pub async fn dispatch_tool(
     name: &str,
@@ -34,6 +48,7 @@ pub async fn dispatch_tool(
     speak: Arc<dyn Fn(String) + Send + Sync>,
 ) -> String {
     match name {
+        "get_current_time" => current_time_report(),
         "open_app" => {
             let a = args.clone();
             let u = ui.clone();
@@ -78,6 +93,7 @@ pub async fn dispatch_tool(
         "game_updater" => game_updater::run(args, ui, speak).await,
         "flight_finder" => flight_finder::run(args, ui, speak).await,
         "file_processor" => file_processor::run(args, ui).await,
+        "lock_in_mode" => lock_in_mode::run(args, ui),
         "manage_monitor" => {
             let act = args
                 .get("action")
@@ -105,5 +121,24 @@ pub async fn dispatch_tool(
             }
         }
         other => format!("Unknown tool: {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_time_tool_and_declaration_present() {
+        let rep = current_time_report();
+        assert!(rep.contains("Current local time:"));
+        assert!(rep.contains("UTC"));
+
+        let decls = crate::core::gemini_live::tool_declarations();
+        let arr = decls.as_array().expect("tool_declarations must be an array");
+        assert_eq!(arr.len(), 24);
+        assert!(arr
+            .iter()
+            .any(|t| t.get("name").and_then(|v| v.as_str()) == Some("get_current_time")));
     }
 }

@@ -55,19 +55,27 @@ fn load_memory_unlocked() -> Map<String, Value> {
     }
 }
 
-fn trim_to_limit(memory: &mut Map<String, Value>) {
-    let serialized_len = |m: &Map<String, Value>| {
-        serde_json::to_string(&Value::Object(m.clone()))
-            .map(|s| s.chars().count())
-            .unwrap_or(0)
-    };
-    if serialized_len(memory) <= MEMORY_MAX_CHARS {
+fn personal_memory_len(m: &Map<String, Value>) -> usize {
+    let mut sub = Map::new();
+    for cat in CATEGORIES {
+        if let Some(v) = m.get(cat) {
+            sub.insert(cat.to_string(), v.clone());
+        }
+    }
+    serde_json::to_string(&Value::Object(sub))
+        .map(|s| s.chars().count())
+        .unwrap_or(0)
+}
+
+pub(crate) fn trim_to_limit(memory: &mut Map<String, Value>) {
+    if personal_memory_len(memory) <= MEMORY_MAX_CHARS {
         return;
     }
 
+    // Evict oldest non-identity entries first; NEVER evict `identity`.
     let mut entries: Vec<(String, String, String)> = Vec::new();
-    for (cat, items) in memory.iter() {
-        if let Some(obj) = items.as_object() {
+    for cat in ["notes", "wishes", "projects", "preferences", "relationships"] {
+        if let Some(obj) = memory.get(cat).and_then(|v| v.as_object()) {
             for (k, v) in obj {
                 if v.get("value").is_some() {
                     let upd = v
@@ -75,7 +83,7 @@ fn trim_to_limit(memory: &mut Map<String, Value>) {
                         .and_then(|u| u.as_str())
                         .unwrap_or("0000-00-00")
                         .to_string();
-                    entries.push((cat.clone(), k.clone(), upd));
+                    entries.push((cat.to_string(), k.clone(), upd));
                 }
             }
         }
@@ -83,7 +91,7 @@ fn trim_to_limit(memory: &mut Map<String, Value>) {
     entries.sort_by(|a, b| a.2.cmp(&b.2));
 
     for (cat, key, _) in entries {
-        if serialized_len(memory) <= MEMORY_MAX_CHARS {
+        if personal_memory_len(memory) <= MEMORY_MAX_CHARS {
             break;
         }
         if let Some(obj) = memory.get_mut(&cat).and_then(|v| v.as_object_mut()) {
@@ -371,4 +379,38 @@ pub fn get_monitors_snapshot() -> Map<String, Value> {
         .and_then(|v| v.as_object())
         .cloned()
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_preserves_identity_and_ignores_sessions_size() {
+        let mut mem = empty_memory();
+        mem.get_mut("identity")
+            .and_then(|v| v.as_object_mut())
+            .unwrap()
+            .insert("name".into(), json!({ "value": "Luqman", "updated": "2026-01-01" }));
+        mem.get_mut("identity")
+            .and_then(|v| v.as_object_mut())
+            .unwrap()
+            .insert("language".into(), json!({ "value": "English", "updated": "2026-01-01" }));
+
+        let big_summary = "x".repeat(3500);
+        mem.insert("sessions".into(), json!([{ "summary": big_summary }]));
+
+        let notes = mem.get_mut("notes").and_then(|v| v.as_object_mut()).unwrap();
+        for i in 0..40 {
+            notes.insert(
+                format!("n{i}"),
+                json!({ "value": "y".repeat(100), "updated": format!("2026-01-{:02}", (i % 28) + 1) }),
+            );
+        }
+
+        trim_to_limit(&mut mem);
+        let id = mem.get("identity").and_then(|v| v.as_object()).unwrap();
+        assert_eq!(id.get("name").and_then(|e| e.get("value")).and_then(|v| v.as_str()), Some("Luqman"));
+        assert_eq!(id.get("language").and_then(|e| e.get("value")).and_then(|v| v.as_str()), Some("English"));
+    }
 }

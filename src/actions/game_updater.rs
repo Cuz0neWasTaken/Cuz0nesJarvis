@@ -129,19 +129,45 @@ fn list_steam_games(steam_dir: &Path) -> Vec<SteamGame> {
     games
 }
 
+/// Interpret Steam ACF `StateFlags` bitmask cleanly.
+/// Common bits: 4=FullyInstalled, 2=UpdateRequired, 512=UpdatePaused, 1024=UpdateRunning.
+pub(crate) fn steam_state_status(flags: u32) -> &'static str {
+    if (flags & 1024) != 0 {
+        "updating"
+    } else if (flags & 2) != 0 || (flags & 512) != 0 {
+        "update_required"
+    } else if (flags & 4) != 0 {
+        "up_to_date"
+    } else {
+        "not_ready"
+    }
+}
+
 async fn search_steam_appid(query: &str, installed: &[SteamGame]) -> Option<(String, String)> {
     let ql = query.trim().to_lowercase();
-    if let Some(g) = installed.iter().find(|g| g.name.to_lowercase().contains(&ql)) {
+    if ql.is_empty() {
+        return None;
+    }
+    if let Some(g) = installed.iter().find(|g| g.name.eq_ignore_ascii_case(&ql)) {
         return Some((g.appid.clone(), g.name.clone()));
+    }
+    if ql.chars().count() >= 3 {
+        if let Some(g) = installed.iter().find(|g| g.name.to_lowercase().contains(&ql)) {
+            return Some((g.appid.clone(), g.name.clone()));
+        }
     }
     for &(k, id) in KNOWN_APPIDS {
         if k == ql {
             return Some((id.to_string(), query.to_string()));
         }
     }
-    for &(k, id) in KNOWN_APPIDS {
-        if k.contains(&ql) || ql.contains(k) {
-            return Some((id.to_string(), k.to_string()));
+    if ql.chars().count() >= 3 {
+        let q_words: Vec<&str> = ql.split_whitespace().collect();
+        for &(k, id) in KNOWN_APPIDS {
+            let k_words: Vec<&str> = k.split_whitespace().collect();
+            if k_words.contains(&ql.as_str()) || q_words.contains(&k) || k.starts_with(&ql) {
+                return Some((id.to_string(), k.to_string()));
+            }
         }
     }
     let url = format!(
@@ -191,7 +217,7 @@ fn spawn_shutdown_watcher(steam_dir: PathBuf, speak: Arc<dyn Fn(String) + Send +
         for _ in 0..24 {
             let active: Vec<String> = list_steam_games(&steam_dir)
                 .into_iter()
-                .filter(|g| g.state_flags == 1026)
+                .filter(|g| steam_state_status(g.state_flags) == "updating")
                 .map(|g| g.name)
                 .collect();
             if !active.is_empty() {
@@ -211,7 +237,7 @@ fn spawn_shutdown_watcher(steam_dir: PathBuf, speak: Arc<dyn Fn(String) + Send +
             tokio::time::sleep(Duration::from_secs(30)).await;
             let active = list_steam_games(&steam_dir)
                 .into_iter()
-                .any(|g| g.state_flags == 1026);
+                .any(|g| steam_state_status(g.state_flags) == "updating");
             if !active {
                 speak("Download complete. Shutting down now.".into());
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -343,10 +369,14 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
             if platform == "steam" || platform == "both" {
                 if let Some(sd) = find_steam_dir() {
                     let gs = list_steam_games(&sd);
-                    let dl: Vec<String> = gs.iter().filter(|g| g.state_flags == 1026).map(|g| g.name.clone()).collect();
+                    let dl: Vec<String> = gs
+                        .iter()
+                        .filter(|g| steam_state_status(g.state_flags) == "updating")
+                        .map(|g| g.name.clone())
+                        .collect();
                     let pend: Vec<String> = gs
                         .iter()
-                        .filter(|g| matches!(g.state_flags, 6 | 516))
+                        .filter(|g| steam_state_status(g.state_flags) == "update_required")
                         .take(5)
                         .map(|g| g.name.clone())
                         .collect();
@@ -390,7 +420,7 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
                     } else {
                         let pending: Vec<&SteamGame> = installed
                             .iter()
-                            .filter(|g| g.state_flags != 4 && g.state_flags != 1026)
+                            .filter(|g| steam_state_status(g.state_flags) == "update_required")
                             .collect();
                         for g in &pending {
                             let _ = open::that(format!("steam://update/{}", g.appid));
@@ -436,8 +466,23 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
         _ => format!("Unknown action: '{action}'."),
     };
 
+    let _ = speak; // Tool response is already spoken/returned cleanly by Gemini Live.
     let short: String = output.chars().take(100).collect();
     ui.write_log(&format!("[GameUpdater] {short}"));
-    speak(output.clone());
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steam_state_flags_bitmask_handled_accurately() {
+        assert_eq!(steam_state_status(4), "up_to_date");
+        assert_eq!(steam_state_status(6), "update_required");
+        assert_eq!(steam_state_status(516), "update_required");
+        assert_eq!(steam_state_status(1026), "updating");
+        assert_eq!(steam_state_status(1030), "updating");
+        assert_eq!(steam_state_status(0), "not_ready");
+    }
 }

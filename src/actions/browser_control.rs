@@ -16,10 +16,18 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 use crate::core::paths::{configure_hidden, desktop_dir};
 use crate::ui::UiBridge;
 
-const CDP_PORT: u16 = 9222;
+fn port_for_browser(browser: &str) -> u16 {
+    match browser {
+        "edge" => 9223,
+        "brave" => 9224,
+        "operagx" => 9225,
+        "opera" => 9226,
+        "vivaldi" => 9227,
+        _ => 9222,
+    }
+}
 
 struct CdpSession {
-    browser: String,
     port: u16,
     child: Option<Child>,
 }
@@ -28,6 +36,16 @@ struct BrowserRegistry {
     sessions: HashMap<String, CdpSession>,
     active_browser: String,
     last_native_url: String,
+}
+
+fn prune_dead_sessions(reg: &mut BrowserRegistry) {
+    reg.sessions.retain(|_, s| {
+        if let Some(child) = s.child.as_mut() {
+            matches!(child.try_wait(), Ok(None))
+        } else {
+            true
+        }
+    });
 }
 
 static REGISTRY: OnceLock<Mutex<BrowserRegistry>> = OnceLock::new();
@@ -113,6 +131,7 @@ fn find_browser_exe(browser: &str) -> Option<PathBuf> {
 async fn ensure_cdp_ws_url(browser: &str) -> anyhow::Result<String> {
     let port = {
         let mut reg = registry().lock();
+        prune_dead_sessions(&mut reg);
         if !reg.sessions.contains_key(browser) {
             let exe = find_browser_exe(browser)
                 .or_else(|| find_browser_exe("chrome"))
@@ -123,11 +142,12 @@ async fn ensure_cdp_ws_url(browser: &str) -> anyhow::Result<String> {
                 .join(".jarvis_profiles")
                 .join(format!("cdp_{browser}"));
             let _ = std::fs::create_dir_all(&profile_dir);
+            let port = port_for_browser(browser);
             let mut cmd = Command::new(&exe);
             configure_hidden(&mut cmd);
             let child = cmd
                 .args([
-                    &format!("--remote-debugging-port={CDP_PORT}"),
+                    &format!("--remote-debugging-port={port}"),
                     &format!("--user-data-dir={}", profile_dir.display()),
                     "--no-first-run",
                     "--no-default-browser-check",
@@ -138,8 +158,7 @@ async fn ensure_cdp_ws_url(browser: &str) -> anyhow::Result<String> {
             reg.sessions.insert(
                 browser.to_string(),
                 CdpSession {
-                    browser: browser.to_string(),
-                    port: CDP_PORT,
+                    port,
                     child: Some(child),
                 },
             );
@@ -249,7 +268,8 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
             }
         }
         "list_browsers" => {
-            let reg = registry().lock();
+            let mut reg = registry().lock();
+            prune_dead_sessions(&mut reg);
             if reg.sessions.is_empty() {
                 "No active browser sessions.".to_string()
             } else {
@@ -306,9 +326,18 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
                 }
             };
 
-            let has_cdp = registry().lock().sessions.contains_key(&browser);
+            let has_cdp = {
+                let mut reg = registry().lock();
+                prune_dead_sessions(&mut reg);
+                reg.sessions.contains_key(&browser)
+            };
             if has_cdp {
-                match cdp_call(&browser, "Page.navigate", json!({ "url": url })).await {
+                let res = if action == "new_tab" {
+                    cdp_call(&browser, "Target.createTarget", json!({ "url": url })).await
+                } else {
+                    cdp_call(&browser, "Page.navigate", json!({ "url": url })).await
+                };
+                match res {
                     Ok(_) => format!("Opened: {url}"),
                     Err(e) => format!("Could not open: {url} ({e})"),
                 }

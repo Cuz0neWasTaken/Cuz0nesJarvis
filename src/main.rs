@@ -68,8 +68,8 @@ fn run_selftest() -> i32 {
     }
     let tools = core::gemini_live::tool_declarations();
     let count = tools.as_array().map(|a| a.len()).unwrap_or(0);
-    if count != 22 {
-        eprintln!("FAIL: expected 22 tool declarations, got {count}");
+    if count != 24 {
+        eprintln!("FAIL: expected 24 tool declarations, got {count}");
         failures += 1;
     }
     let key = dashboard::server::derive_aes_key("TEST99");
@@ -77,15 +77,20 @@ fn run_selftest() -> i32 {
         eprintln!("FAIL: AES key derivation failed");
         failures += 1;
     }
-    let _pal = ui::theme::preset_palette("north_pole");
+    let _pal = ui::theme::preset_palette("classic_jarvis");
+    let _red_pal = ui::theme::Palette::lock_in_red();
     let _snap = actions::system_monitor::get_system_status_json();
     if telegram::bot::parse_pair_command("/pair 123456") != Some("123456") {
         eprintln!("FAIL: telegram pair parser failed");
         failures += 1;
     }
+    if !actions::lock_in_mode::is_enter_lock_in("Jarvis, enter lock in mode.") {
+        eprintln!("FAIL: lock_in_mode parser failed");
+        failures += 1;
+    }
 
     println!(
-        "selftest: JARVIS Rust v{APP_VERSION} ({GITHUB_REPO}) — 22 tools, 4 themes, updater, dashboard, telegram OK ({failures} failure(s))"
+        "selftest: JARVIS Rust v{APP_VERSION} ({GITHUB_REPO}) — 24 tools, lock-in mode, classic+christmas UI, updater, dashboard, telegram OK ({failures} failure(s))"
     );
     if failures == 0 { 0 } else { 1 }
 }
@@ -193,7 +198,15 @@ fn main() {
         ..Default::default()
     };
 
-    let app = JarvisApp::new(ui_bridge, dashboard, telegram);
+    let demo_christmas = args.iter().any(|a| a == "--demo-christmas");
+    let demo_lockin = args.iter().any(|a| a == "--demo-lockin");
+    if demo_lockin {
+        ui_bridge.set_lock_in_mode(true);
+    }
+    let mut app = JarvisApp::new(ui_bridge, dashboard, telegram);
+    if demo_christmas {
+        app.set_christmas_preview(true);
+    }
     let _ = eframe::run_native(
         "J.A.R.V.I.S",
         native_opts,

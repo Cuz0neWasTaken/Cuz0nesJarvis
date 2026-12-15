@@ -14,7 +14,7 @@ use quick_xml::Reader as XmlReader;
 use serde_json::Value;
 
 use crate::core::gemini_rest::{self, MODEL_FLASH};
-use crate::core::paths::{configure_hidden, find_python};
+use crate::core::paths::{configure_hidden, find_python, is_within_home};
 use crate::ui::UiBridge;
 
 fn detect_type(ext: &str) -> &'static str {
@@ -107,6 +107,31 @@ fn read_docx_text(path: &Path) -> anyhow::Result<String> {
     Ok(extract_xml_text(&xml, "t"))
 }
 
+pub(crate) fn pptx_slide_number(name: &str) -> usize {
+    name.rsplit('/')
+        .next()
+        .unwrap_or(name)
+        .strip_prefix("slide")
+        .and_then(|s| s.strip_suffix(".xml"))
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(usize::MAX)
+}
+
+pub(crate) fn csv_cell_matches(cell: &str, cond: &str, val: &str) -> bool {
+    match cond {
+        "contains" => cell.to_lowercase().contains(&val.to_lowercase()),
+        "gt" => matches!(
+            (cell.trim().parse::<f64>(), val.trim().parse::<f64>()),
+            (Ok(a), Ok(b)) if a > b
+        ),
+        "lt" => matches!(
+            (cell.trim().parse::<f64>(), val.trim().parse::<f64>()),
+            (Ok(a), Ok(b)) if a < b
+        ),
+        _ => cell.eq_ignore_ascii_case(val),
+    }
+}
+
 fn read_pptx_text(path: &Path) -> anyhow::Result<String> {
     let f = File::open(path)?;
     let mut archive = zip::ZipArchive::new(f)?;
@@ -120,7 +145,7 @@ fn read_pptx_text(path: &Path) -> anyhow::Result<String> {
             }
         })
         .collect();
-    slide_names.sort();
+    slide_names.sort_by_key(|n| pptx_slide_number(n));
     let mut out = String::new();
     for (idx, name) in slide_names.iter().enumerate() {
         if let Ok(mut entry) = archive.by_name(name) {
@@ -324,7 +349,7 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
                     let _ = fs::write(&dest, &text);
                     format!(
                         "Text extracted ({} chars). Saved: {}",
-                        text.len(),
+                        text.chars().count(),
                         dest.file_name().and_then(|s| s.to_str()).unwrap_or("")
                     )
                 }
@@ -369,7 +394,7 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
                 "word_count" => {
                     let words = content.split_whitespace().count();
                     let chars = content.chars().count();
-                    let lines = content.matches('\n').count();
+                    let lines = content.lines().count();
                     format!("Word count: {words} words, {chars} characters, {lines} lines.")
                 }
                 "extract_text" => {
@@ -476,12 +501,7 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
                         .iter()
                         .filter(|r| {
                             let cell = r.get(col_idx).map(|s| s.as_str()).unwrap_or("");
-                            match cond {
-                                "contains" => cell.to_lowercase().contains(&val.to_lowercase()),
-                                "gt" => cell.parse::<f64>().ok() > val.parse::<f64>().ok(),
-                                "lt" => cell.parse::<f64>().ok() < val.parse::<f64>().ok(),
-                                _ => cell.eq_ignore_ascii_case(val),
-                            }
+                            csv_cell_matches(cell, cond, val)
                         })
                         .collect();
                     let dest = out_path(&path, "filtered", Some("csv"));
@@ -740,6 +760,9 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
                                 path.file_stem().and_then(|s| s.to_str()).unwrap_or("extracted"),
                             )
                         });
+                    if !is_within_home(&dest) {
+                        return format!("Access denied (destination outside home): {}", dest.display());
+                    }
                     let _ = fs::create_dir_all(&dest);
                     match arc.extract(&dest) {
                         Ok(()) => format!("Extracted to: {}", dest.display()),
@@ -789,5 +812,19 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
                 .await
                 .unwrap_or_else(|e| format!("File analysis failed: {e}"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pptx_numeric_slide_order_and_csv_numeric_filter() {
+        assert!(pptx_slide_number("ppt/slides/slide2.xml") < pptx_slide_number("ppt/slides/slide10.xml"));
+        assert!(!csv_cell_matches("not_a_number", "lt", "10"));
+        assert!(!csv_cell_matches("not_a_number", "gt", "10"));
+        assert!(csv_cell_matches("5.5", "lt", "10"));
+        assert!(csv_cell_matches("12", "gt", "10"));
     }
 }

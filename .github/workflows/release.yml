@@ -46,7 +46,7 @@ jobs:
         shell: bash
         run: |
           if [ -f RELEASE_NOTES.md ]; then
-            gh release create "$GITHUB_REF_NAME" dist/Jarvis.exe dist/Jarvis-source.zip --title "Jarvis $GITHUB_REF_NAME — Uncapped-FPS Rust Rewrite" --notes-file RELEASE_NOTES.md
+            gh release create "$GITHUB_REF_NAME" dist/Jarvis.exe dist/Jarvis-source.zip --title "Jarvis $GITHUB_REF_NAME — Classic + Christmas UI, Lock In Mode & 25 Bug Fixes" --notes-file RELEASE_NOTES.md
           else
             gh release create "$GITHUB_REF_NAME" dist/Jarvis.exe dist/Jarvis-source.zip --title "Jarvis $GITHUB_REF_NAME" --generate-notes
           fi

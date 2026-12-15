@@ -118,7 +118,6 @@ fn safe_filename(raw: &str) -> String {
 }
 
 struct DashboardInner {
-    ip: String,
     uploads_dir: PathBuf,
     tokens: Mutex<HashSet<String>>,
     token_keys: Mutex<HashMap<String, String>>,
@@ -146,7 +145,6 @@ impl DashboardHandle {
         let (phone_audio_tx, phone_audio_rx) = mpsc::channel(200);
         Self {
             inner: Arc::new(DashboardInner {
-                ip: local_ip(),
                 uploads_dir: paths::uploads_dir(),
                 tokens: Mutex::new(HashSet::new()),
                 token_keys: Mutex::new(HashMap::new()),
@@ -177,11 +175,11 @@ impl DashboardHandle {
     }
 
     pub fn get_url(&self) -> String {
-        format!("http://{}:{}", self.inner.ip, PORT)
+        format!("http://{}:{}", local_ip(), PORT)
     }
 
     pub fn get_manual_url(&self) -> String {
-        format!("{}:{}", self.inner.ip, PORT)
+        format!("{}:{}", local_ip(), PORT)
     }
 
     /// Generate `(url, key, qr_url, manual_url)` matching Python `_make_remote_key`.
@@ -280,7 +278,7 @@ impl DashboardHandle {
             Ok(listener) => {
                 self.inner.ui.write_log(&format!(
                     "SYS: Remote Dashboard active at http://{}:{PORT}",
-                    self.inner.ip
+                    local_ip()
                 ));
                 let _ = axum::serve(listener, router).await;
             }
@@ -293,9 +291,9 @@ impl DashboardHandle {
     }
 }
 
-async fn index_page(State(st): State<DashboardHandle>) -> Html<String> {
+async fn index_page() -> Html<String> {
     let html = APP_HTML
-        .replace("__IP__", &st.inner.ip)
+        .replace("__IP__", &local_ip())
         .replace("__PORT__", &PORT.to_string());
     Html(html)
 }
@@ -450,9 +448,14 @@ async fn revoke_devices(State(st): State<DashboardHandle>, headers: HeaderMap) -
     if st.is_authorized(&headers).is_none() {
         return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
     }
-    let mut ds = st.inner.device_sessions.lock();
-    let count = ds.len();
-    ds.clear();
+    let count = {
+        let mut ds = st.inner.device_sessions.lock();
+        let n = ds.len();
+        ds.clear();
+        n
+    };
+    st.inner.tokens.lock().clear();
+    st.inner.token_keys.lock().clear();
     (StatusCode::OK, Json(json!({"ok": true, "revoked": count}))).into_response()
 }
 
@@ -545,6 +548,9 @@ async fn upload_file(
                     .and_then(|s| s.to_str())
                     .unwrap_or(&safe)
                     .to_string();
+                st.inner
+                    .ui
+                    .set_current_file(Some(dest.display().to_string()));
                 st.broadcast(json!({
                     "type": "file_received",
                     "name": final_name,
@@ -613,19 +619,38 @@ async fn download_file(
     if tok.is_empty() || !st.inner.tokens.lock().contains(&tok) {
         return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
     }
-    let safe = filename.replace(['/', '\\'], "");
+    if filename.contains(['/', '\\', '\0', '"', '\r', '\n']) || filename.contains("..") {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Invalid filename"}))).into_response();
+    }
+    let safe = safe_filename(&filename);
     let path = st.inner.uploads_dir.join(&safe);
-    if !path.is_file() {
+    let Ok(base_canon) = std::fs::canonicalize(&st.inner.uploads_dir) else {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "Not found"}))).into_response();
+    };
+    let Ok(file_canon) = std::fs::canonicalize(&path) else {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "Not found"}))).into_response();
+    };
+    if !file_canon.starts_with(&base_canon) || !file_canon.is_file() {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "Not found"}))).into_response();
     }
-    match std::fs::read(&path) {
+    let header_name: String = safe
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    match std::fs::read(&file_canon) {
         Ok(bytes) => (
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, "application/octet-stream".to_string()),
                 (
                     header::CONTENT_DISPOSITION,
-                    format!("attachment; filename=\"{safe}\""),
+                    format!("attachment; filename=\"{header_name}\""),
                 ),
             ],
             bytes,

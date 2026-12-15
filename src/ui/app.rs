@@ -1,15 +1,7 @@
-//! Uncapped-FPS GPU `eframe::App` MainWindow for J.A.R.V.I.S.
-//!
-//! Renders at uncapped framerate (`vsync: false` + continuous `request_repaint()`)
-//! with smooth delta-time physics across:
-//! - Top twinkling `ChristmasGarlandBar`
-//! - Header (`MARK XLIX`, animated gear toggle, title, live clock)
-//! - Left Panel (5 smooth gradient `MetricBar`s + uptime/procs/OS + 3 glowing badges)
-//! - Center Split (Christmas Snow-Globe Orb + sliding `ContentPanel` briefing)
-//! - Right Panel (Activity Log + animated snow-capped `FileDropZone` + Command Input + Interrupt + Mute)
-//! - Sliding Controls Quick Drawer (`REMOTE CONTROL`, `FULLSCREEN [F11]`, `DESKTOP SHORTCUT`, `AUTO-START`, `CUSTOMISE`, `MORNING BRIEF`, `SNOWFALL`)
-//! - Animated Overlays (`Setup`, `Customize`, `RemoteKey`, `Clipboard`, `CameraPreview`)
-//! - Full-window non-blocking multi-layer snowfall overlay + live uncapped FPS counter!
+//! Uncapped-FPS GPU `eframe::App` MainWindow reproducing `ui.py` 1:1
+//! — classic cyber HUD, customizable UI accent color (`HueWheel`),
+//! rebuildable Christmas Theme (same exact `ui.py` elements + snow/snowflakes + falling snow),
+//! and "Lock In Mode" full-red transformation.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -35,9 +27,9 @@ use crate::ui::overlays::{
     CustomizeState, RemoteOverlayState, SetupOverlayState, TelegramOverlayAction,
     TelegramOverlayState,
 };
-use crate::ui::snow_engine::{paint_christmas_garland, SnowSimulation};
+use crate::ui::snow_engine::SnowSimulation;
 use crate::ui::theme::{
-    hex_rgb, is_christmas_preset, lerp_color, preset_palette, with_alpha, Palette,
+    classic_jarvis_palette, hex_rgb, lerp_color, with_alpha, Palette, DEFAULT_UI_COLOR,
 };
 use crate::ui::UiBridge;
 
@@ -47,10 +39,11 @@ pub struct JarvisApp {
     telegram: TelegramHandle,
 
     // Theme & live smooth palette interpolation
-    active_preset: String,
-    custom_color_active: bool,
+    #[allow(dead_code)]
+    base_hex: String,
     christmas_mode: bool,
-    snow_enabled: bool,
+    saved_christmas: bool,
+    base_palette: Palette,
     pal_cur: Palette,
     pal_tgt: Palette,
 
@@ -88,6 +81,7 @@ pub struct JarvisApp {
     last_clip_poll: Instant,
     cam_anim: SlideAnim,
     cam_tex: Option<TextureHandle>,
+    last_cam_seq: u32,
 
     // Interactive state
     command_input: String,
@@ -102,16 +96,15 @@ impl JarvisApp {
         dashboard: DashboardHandle,
         telegram: TelegramHandle,
     ) -> Self {
-        let preset = config_manager::get_ui_theme();
-        let mut pal = preset_palette(&preset);
-        let mut custom_active = false;
-        if let Some(hex) = config_manager::get_ui_color() {
-            if let Some(c) = hex_rgb(&hex) {
+        let base_hex = config_manager::get_ui_color()
+            .unwrap_or_else(|| DEFAULT_UI_COLOR.to_string());
+        let mut pal = classic_jarvis_palette();
+        if let Some(c) = hex_rgb(&base_hex) {
+            if !base_hex.eq_ignore_ascii_case(DEFAULT_UI_COLOR) {
                 pal = pal.with_custom_accent(c);
-                custom_active = true;
             }
         }
-        let christmas = is_christmas_preset(&preset);
+        let christmas = config_manager::get_christmas_theme();
         let autostart_on = check_autostart_enabled();
         let brief_on = config_manager::get_brief_enabled();
         let needs_setup = ui_bridge.needs_setup();
@@ -119,18 +112,23 @@ impl JarvisApp {
         let mut entrance = SmoothValue::new(0.0, 5.5);
         entrance.target = 1.0;
 
-        let customize_st = CustomizeState::new(&preset, &pal);
+        let customize_st = CustomizeState::new(christmas, &pal);
+        let initial_tgt = if ui_bridge.is_lock_in_mode() {
+            Palette::lock_in_red()
+        } else {
+            pal
+        };
 
         Self {
             ui_bridge,
             dashboard,
             telegram,
-            active_preset: preset,
-            custom_color_active: custom_active,
+            base_hex,
             christmas_mode: christmas,
-            snow_enabled: christmas,
-            pal_cur: pal,
-            pal_tgt: pal,
+            saved_christmas: christmas,
+            base_palette: pal,
+            pal_cur: initial_tgt,
+            pal_tgt: initial_tgt,
             fps: FpsTracker::new(),
             elapsed: 0.0,
             orb: ChristmasOrbState::new(),
@@ -156,11 +154,17 @@ impl JarvisApp {
             last_clip_poll: Instant::now(),
             cam_anim: SlideAnim::new(0.22),
             cam_tex: None,
+            last_cam_seq: 0,
             command_input: String::new(),
             fullscreen: false,
             autostart_on,
             brief_on,
         }
+    }
+
+    pub fn set_christmas_preview(&mut self, enabled: bool) {
+        self.christmas_mode = enabled;
+        self.saved_christmas = enabled;
     }
 
     fn apply_egui_visuals(&self, ctx: &Context) {
@@ -192,7 +196,9 @@ impl JarvisApp {
     }
 
     fn poll_clipboard(&mut self) {
-        if self.last_clip_poll.elapsed().as_millis() < 900 {
+        if self.last_clip_poll.elapsed().as_millis() < 900
+            || crate::actions::win_input::is_internal_paste_active()
+        {
             return;
         }
         self.last_clip_poll = Instant::now();
@@ -210,6 +216,7 @@ impl JarvisApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &Context) {
+        let mut cancel_customize = false;
         ctx.input(|i| {
             if i.key_pressed(Key::F4) {
                 let next = !self.ui_bridge.is_muted();
@@ -222,6 +229,7 @@ impl JarvisApp {
             if i.key_pressed(Key::Escape) {
                 if self.customize_st.anim.open {
                     self.customize_st.anim.set_open(false);
+                    cancel_customize = true;
                 } else if self.remote_st.anim.open {
                     self.remote_st.anim.set_open(false);
                 } else if self.telegram_st.anim.open {
@@ -233,6 +241,12 @@ impl JarvisApp {
                 }
             }
         });
+        if cancel_customize {
+            if !self.ui_bridge.is_lock_in_mode() {
+                self.pal_tgt = self.base_palette;
+            }
+            self.christmas_mode = self.saved_christmas;
+        }
     }
 
     fn draw_metric_bar(&self, ui: &mut egui::Ui, label: &str, pct: f32, text: &str, base_col: Color32) {
@@ -298,7 +312,14 @@ impl eframe::App for JarvisApp {
         let dt = self.fps.tick();
         self.elapsed += dt;
 
-        // Smooth palette interpolation on theme switches
+        let lock_in = self.ui_bridge.is_lock_in_mode();
+        if lock_in {
+            self.pal_tgt = Palette::lock_in_red();
+        } else if !self.customize_st.anim.open {
+            self.pal_tgt = self.base_palette;
+        }
+
+        // Smooth palette interpolation on theme switches / Lock In Mode
         let lerp_t = (1.0 - (-10.0 * dt).exp()).clamp(0.0, 1.0);
         self.pal_cur = self.pal_cur.lerp(&self.pal_tgt, lerp_t);
         self.apply_egui_visuals(ctx);
@@ -315,21 +336,23 @@ impl eframe::App for JarvisApp {
             self.remote_st.connected = true;
         }
 
-        // Sync camera preview texture
-        let (cam_on, cam_bytes) = self.ui_bridge.camera_state();
+        // Sync camera preview texture (decode JPEG only when a new frame arrives)
+        let (cam_on, maybe_jpeg) = self
+            .ui_bridge
+            .take_camera_frame_if_newer(&mut self.last_cam_seq);
         self.cam_anim.set_open(cam_on);
-        if cam_on {
-            if let Some(jpeg) = cam_bytes {
-                if let Ok(img) = image::load_from_memory(&jpeg) {
-                    let rgba = img.to_rgba8();
-                    let size = [rgba.width() as usize, rgba.height() as usize];
-                    let color_img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                    self.cam_tex = Some(ctx.load_texture(
-                        "jarvis_cam",
-                        color_img,
-                        TextureOptions::LINEAR,
-                    ));
-                }
+        if !cam_on {
+            self.cam_tex = None;
+        } else if let Some(jpeg) = maybe_jpeg {
+            if let Ok(img) = image::load_from_memory(&jpeg) {
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color_img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                self.cam_tex = Some(ctx.load_texture(
+                    "jarvis_cam",
+                    color_img,
+                    TextureOptions::LINEAR,
+                ));
             }
         }
 
@@ -400,29 +423,25 @@ impl eframe::App for JarvisApp {
             self.orb.trigger_burst(260.0, 240.0, 110.0);
         }
 
-        if self.snow_enabled {
+        if self.christmas_mode {
             self.window_snow
                 .step(dt, screen.width(), screen.height(), speaking);
         }
 
         let pal = self.pal_cur;
+        let sf_tint = if lock_in {
+            Color32::from_rgb(255, 220, 225)
+        } else {
+            Color32::from_rgb(225, 248, 255)
+        };
 
-        // ── 1. TOP GARLAND + HEADER ──────────────────────────────────────────
-        let show_garland = self.christmas_mode && self.snow_enabled;
+        // ── 1. HEADER (`ui.py` exact 54px height, no top garland) ─────────────
         egui::TopBottomPanel::top("top_chrome")
-            .exact_height(if show_garland { 66.0 } else { 48.0 })
+            .exact_height(54.0)
             .frame(egui::Frame::none().fill(pal.dark))
             .show(ctx, |ui| {
-                if show_garland {
-                    let (grect, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), 18.0),
-                        Sense::hover(),
-                    );
-                    paint_christmas_garland(ui.painter(), grect, self.elapsed);
-                }
-
                 let (hdr_rect, _) = ui.allocate_exact_size(
-                    vec2(ui.available_width(), 48.0),
+                    vec2(ui.available_width(), 54.0),
                     Sense::hover(),
                 );
                 let hp = ui.painter().clone();
@@ -430,7 +449,7 @@ impl eframe::App for JarvisApp {
 
                 // Left: MARK XLIX + Quick Controls gear
                 let left_rect = Rect::from_min_size(
-                    pos2(hdr_rect.left() + 14.0, hdr_rect.top() + 8.0),
+                    pos2(hdr_rect.left() + 16.0, hdr_rect.top() + 11.0),
                     vec2(170.0, 32.0),
                 );
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left_rect), |ui| {
@@ -447,48 +466,49 @@ impl eframe::App for JarvisApp {
                             egui::RichText::new("⚙")
                                 .size(14.0)
                                 .color(if self.drawer_anim.open {
-                                    pal.acc
-                                } else {
                                     pal.pri
+                                } else {
+                                    pal.text_dim
                                 }),
                         )
                         .fill(if self.drawer_anim.open {
                             pal.pri_gho
                         } else {
-                            pal.panel2
+                            Color32::TRANSPARENT
                         })
                         .stroke(Stroke::new(
                             1.1_f32,
                             if self.drawer_anim.open {
                                 pal.pri
                             } else {
-                                pal.border_b
+                                pal.border
                             },
                         ))
-                        .min_size(vec2(28.0, 26.0));
+                        .min_size(vec2(26.0, 26.0));
                         if ui.add(gear_btn).clicked() {
                             self.drawer_anim.set_open(!self.drawer_anim.open);
                         }
                     });
                 });
 
-                // Center: J.A.R.V.I.S title & subtitle
-                let spaced: String = asst_name
-                    .chars()
-                    .map(|c| c.to_string())
-                    .collect::<Vec<_>>()
-                    .join(".");
+                // Center: Title (`JARVIS`, matching `ui.py` line 2456) & subtitle
+                let display_title = asst_name.to_uppercase();
+                let sub_title = if display_title == "JARVIS" || display_title == "J.A.R.V.I.S" {
+                    "Just A Rather Very Intelligent System"
+                } else {
+                    "Personal AI Assistant"
+                };
                 hp.text(
-                    pos2(hdr_rect.center().x, hdr_rect.top() + 17.0),
+                    pos2(hdr_rect.center().x, hdr_rect.top() + 20.0),
                     Align2::CENTER_CENTER,
-                    spaced,
-                    FontId::monospace(18.0),
+                    display_title,
+                    FontId::monospace(21.0),
                     pal.pri,
                 );
                 hp.text(
-                    pos2(hdr_rect.center().x, hdr_rect.top() + 36.0),
+                    pos2(hdr_rect.center().x, hdr_rect.top() + 41.0),
                     Align2::CENTER_CENTER,
-                    "Just A Rather Very Intelligent System",
+                    sub_title,
                     FontId::monospace(9.5),
                     pal.pri_dim,
                 );
@@ -496,14 +516,14 @@ impl eframe::App for JarvisApp {
                 // Right: Live clock + date
                 let now = Local::now();
                 hp.text(
-                    pos2(hdr_rect.right() - 14.0, hdr_rect.top() + 16.0),
+                    pos2(hdr_rect.right() - 16.0, hdr_rect.top() + 18.0),
                     Align2::RIGHT_CENTER,
                     now.format("%H:%M:%S").to_string(),
-                    FontId::monospace(15.0),
+                    FontId::monospace(16.0),
                     pal.pri,
                 );
                 hp.text(
-                    pos2(hdr_rect.right() - 14.0, hdr_rect.top() + 35.0),
+                    pos2(hdr_rect.right() - 16.0, hdr_rect.top() + 38.0),
                     Align2::RIGHT_CENTER,
                     now.format("%a %d %b %Y").to_string(),
                     FontId::monospace(9.5),
@@ -512,8 +532,31 @@ impl eframe::App for JarvisApp {
 
                 hp.line_segment(
                     [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
-                    Stroke::new(1.0_f32, pal.border),
+                    Stroke::new(1.0_f32, pal.border_b),
                 );
+                if self.christmas_mode {
+                    draw_snow_cap(&hp, hdr_rect, 2.5, 165);
+                    draw_snowflake(
+                        &hp,
+                        pos2(hdr_rect.left() + 165.0, hdr_rect.center().y),
+                        8.0,
+                        self.elapsed * 0.45,
+                        180,
+                        sf_tint,
+                        0,
+                        3,
+                    );
+                    draw_snowflake(
+                        &hp,
+                        pos2(hdr_rect.right() - 138.0, hdr_rect.center().y),
+                        8.5,
+                        -self.elapsed * 0.4,
+                        180,
+                        sf_tint,
+                        2,
+                        3,
+                    );
+                }
             });
 
         // ── 2. BOTTOM FOOTER WITH LIVE UNCAPPED FPS COUNTER ──────────────────
@@ -531,14 +574,21 @@ impl eframe::App for JarvisApp {
                     Stroke::new(1.0_f32, pal.border),
                 );
                 ui.horizontal(|ui| {
+                    let mode_tag = if lock_in {
+                        "  ·  LOCK IN MODE"
+                    } else if self.christmas_mode {
+                        "  ·  CHRISTMAS THEME"
+                    } else {
+                        ""
+                    };
                     ui.label(
                         egui::RichText::new(format!(
-                            "[F4] Mute  ·  [F11] Fullscreen  ·  {:.0} FPS ({:.1} ms) UNCAPPED",
+                            "[F4] Mute  ·  [F11] Fullscreen  ·  {:.0} FPS ({:.1} ms) UNCAPPED{mode_tag}",
                             self.fps.fps, self.fps.frame_ms
                         ))
                         .monospace()
                         .size(9.5)
-                        .color(pal.text_med),
+                        .color(if lock_in { pal.pri } else { pal.text_med }),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
@@ -554,9 +604,9 @@ impl eframe::App for JarvisApp {
                 });
             });
 
-        // ── 3. LEFT PANEL (SYS MONITOR) ──────────────────────────────────────
+        // ── 3. LEFT PANEL (SYS MONITOR — `ui.py` exact 148px width) ──────────
         egui::SidePanel::left("left_panel")
-            .exact_width(156.0)
+            .exact_width(148.0)
             .resizable(false)
             .frame(
                 egui::Frame::none()
@@ -586,7 +636,7 @@ impl eframe::App for JarvisApp {
                     "MEM",
                     self.mem_bar.value,
                     &format!("{:.0}%", snap.mem_percent),
-                    pal.acc,
+                    pal.acc2,
                 );
                 ui.add_space(5.0);
                 self.draw_metric_bar(
@@ -606,7 +656,7 @@ impl eframe::App for JarvisApp {
                     } else {
                         "--".into()
                     },
-                    pal.acc2,
+                    pal.acc,
                 );
                 ui.add_space(5.0);
                 self.draw_metric_bar(
@@ -618,11 +668,11 @@ impl eframe::App for JarvisApp {
                     } else {
                         "--".into()
                     },
-                    pal.pri,
+                    pal.red,
                 );
 
-                ui.add_space(8.0);
-                egui::Frame::none()
+                ui.add_space(6.0);
+                let info_resp = egui::Frame::none()
                     .fill(pal.panel2)
                     .stroke(Stroke::new(1.0_f32, pal.border_a))
                     .rounding(Rounding::same(5.0))
@@ -648,6 +698,9 @@ impl eframe::App for JarvisApp {
                                 .color(pal.text_med),
                         );
                     });
+                if self.christmas_mode {
+                    draw_snow_cap(ui.painter(), info_resp.response.rect, 3.5, 175);
+                }
 
                 ui.add_space(10.0);
                 for (txt, col) in [
@@ -675,16 +728,28 @@ impl eframe::App for JarvisApp {
                     ui.add_space(6.0);
                 }
 
-                let r = ui.max_rect();
+                let left_rect = ui.max_rect();
                 ui.painter().line_segment(
-                    [r.right_top(), r.right_bottom()],
+                    [left_rect.right_top(), left_rect.right_bottom()],
                     Stroke::new(1.0_f32, pal.border),
                 );
+                if self.christmas_mode {
+                    draw_snowflake(
+                        ui.painter(),
+                        pos2(left_rect.right() - 18.0, left_rect.top() + 18.0),
+                        6.0,
+                        self.elapsed * 0.5,
+                        165,
+                        sf_tint,
+                        1,
+                        2,
+                    );
+                }
             });
 
         // ── 4. RIGHT PANEL (ACTIVITY LOG, DROP ZONE, INPUT, CONTROLS) ────────
         egui::SidePanel::right("right_panel")
-            .exact_width(336.0)
+            .exact_width(340.0)
             .resizable(false)
             .frame(
                 egui::Frame::none()
@@ -742,8 +807,8 @@ impl eframe::App for JarvisApp {
                                 drect.left_top() + vec2(18.0, 22.0),
                                 6.5,
                                 self.elapsed * 0.6,
-                                150,
-                                pal.text,
+                                165,
+                                sf_tint,
                                 0,
                                 2,
                             );
@@ -752,8 +817,8 @@ impl eframe::App for JarvisApp {
                                 drect.right_bottom() - vec2(18.0, 18.0),
                                 7.5,
                                 -self.elapsed * 0.5,
-                                140,
-                                pal.acc,
+                                155,
+                                sf_tint,
                                 2,
                                 2,
                             );
@@ -810,7 +875,25 @@ impl eframe::App for JarvisApp {
                             }
                         }
 
-                        ui.add_space(8.0);
+                        ui.add_space(3.0);
+                        let hint_txt = if let Some(cur_file) = self.ui_bridge.current_file() {
+                            let fname = PathBuf::from(&cur_file)
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or(&cur_file)
+                                .to_string();
+                            format!("◈  {fname}  ·  Tell {asst_name} what to do with it")
+                        } else {
+                            "No file loaded — drop or click above to upload".to_string()
+                        };
+                        ui.label(
+                            egui::RichText::new(hint_txt)
+                                .monospace()
+                                .size(9.0)
+                                .color(pal.text_med),
+                        );
+
+                        ui.add_space(6.0);
                         ui.label(
                             egui::RichText::new("▸ COMMAND INPUT")
                                 .monospace()
@@ -887,7 +970,7 @@ impl eframe::App for JarvisApp {
                         .color(pal.text_med),
                 );
                 ui.add_space(4.0);
-                egui::Frame::none()
+                let log_resp = egui::Frame::none()
                     .fill(pal.panel)
                     .stroke(Stroke::new(1.0_f32, pal.border))
                     .rounding(Rounding::same(5.0))
@@ -901,7 +984,7 @@ impl eframe::App for JarvisApp {
                                     let col = if line.starts_with("ERR:") || line.starts_with("NET:") {
                                         pal.red
                                     } else if line.starts_with("SYS:") || line.starts_with('[') {
-                                        pal.text_med
+                                        pal.acc2
                                     } else if line.starts_with("You:") {
                                         pal.white
                                     } else {
@@ -917,9 +1000,22 @@ impl eframe::App for JarvisApp {
                                 }
                             });
                     });
+                if self.christmas_mode {
+                    draw_snow_cap(ui.painter(), log_resp.response.rect, 4.0, 175);
+                    draw_snowflake(
+                        ui.painter(),
+                        log_resp.response.rect.right_top() + vec2(-16.0, 18.0),
+                        6.5,
+                        self.elapsed * 0.5,
+                        160,
+                        sf_tint,
+                        3,
+                        2,
+                    );
+                }
             });
 
-        // ── 5. CENTER PANEL: CHRISTMAS SNOW-GLOBE ORB + SLIDING CONTENT PANEL ─
+        // ── 5. CENTER PANEL: CLASSIC `ui.py` HUD + SLIDING CONTENT PANEL ─────
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(pal.bg))
             .show(ctx, |ui| {
@@ -951,6 +1047,7 @@ impl eframe::App for JarvisApp {
                     muted,
                     &hud_state,
                     self.christmas_mode,
+                    lock_in,
                 );
 
                 // Sliding Briefing / Content Panel
@@ -1020,11 +1117,7 @@ impl eframe::App for JarvisApp {
         // ── 6. SLIDING QUICK CONTROLS DRAWER ─────────────────────────────────
         if self.drawer_anim.is_visible() {
             let e = self.drawer_anim.eased();
-            let top_y = if self.christmas_mode && self.snow_enabled {
-                68.0
-            } else {
-                50.0
-            };
+            let top_y = 54.0;
             let pos = pos2(12.0, top_y - (1.0 - e) * 26.0);
             let alpha = (255.0 * e) as u8;
 
@@ -1117,9 +1210,8 @@ impl eframe::App for JarvisApp {
                             if drawer_btn(ui, "⚙  CUSTOMISE ASSISTANT", pal.text_med, false) {
                                 self.drawer_anim.set_open(false);
                                 self.customize_st.open(
-                                    &self.active_preset,
-                                    &self.pal_tgt,
-                                    self.custom_color_active,
+                                    self.christmas_mode,
+                                    &self.base_hex,
                                 );
                             }
                             ui.add_space(4.0);
@@ -1138,30 +1230,40 @@ impl eframe::App for JarvisApp {
                                 config_manager::save_brief_enabled(self.brief_on);
                             }
                             ui.add_space(4.0);
-                            let snow_lbl = if self.snow_enabled {
-                                "❄  SNOWFALL: ON"
+                            let xmas_lbl = if self.christmas_mode {
+                                "❄  CHRISTMAS THEME: ON"
                             } else {
-                                "❄  SNOWFALL: OFF"
+                                "❄  CHRISTMAS THEME: OFF"
                             };
                             if drawer_btn(
                                 ui,
-                                snow_lbl,
-                                if self.snow_enabled { pal.acc2 } else { pal.text_med },
-                                false,
+                                xmas_lbl,
+                                if self.christmas_mode { pal.pri } else { pal.text_med },
+                                self.christmas_mode,
                             ) {
-                                self.snow_enabled = !self.snow_enabled;
+                                self.christmas_mode = !self.christmas_mode;
+                                self.saved_christmas = self.christmas_mode;
+                                config_manager::save_christmas_theme(self.christmas_mode);
+                            }
+                            if lock_in {
+                                ui.add_space(4.0);
+                                if drawer_btn(ui, "×  EXIT LOCK IN MODE", pal.pri, true) {
+                                    self.ui_bridge.set_lock_in_mode(false);
+                                    self.ui_bridge.write_log("SYS: Lock in mode deactivated.");
+                                    self.drawer_anim.set_open(false);
+                                }
                             }
                         });
                 });
         }
 
-        // ── 7. FULL-WINDOW CLICK-THROUGH SNOW OVERLAY ────────────────────────
-        if self.snow_enabled {
+        // ── 7. FULL-WINDOW CLICK-THROUGH FALLING SNOW OVERLAY ────────────────
+        if self.christmas_mode {
             let snow_painter = ctx.layer_painter(LayerId::new(
                 Order::Middle,
                 egui::Id::new("window_snow_overlay"),
             ));
-            self.window_snow.render(&snow_painter, screen, false, 0.72);
+            self.window_snow.render(&snow_painter, screen, false, 0.78);
         }
 
         // ── 8. ANIMATED OVERLAYS ─────────────────────────────────────────────
@@ -1176,43 +1278,47 @@ impl eframe::App for JarvisApp {
 
         match show_customize_overlay(ctx, &mut self.customize_st, &pal) {
             CustomizeAction::Preview {
-                preset,
                 palette,
+                hex: _,
                 christmas,
             } => {
-                self.active_preset = preset;
-                self.pal_tgt = palette;
+                if !lock_in {
+                    self.pal_tgt = palette;
+                }
                 self.christmas_mode = christmas;
-                self.snow_enabled = christmas;
             }
             CustomizeAction::Apply {
                 asst_name,
                 user_name,
-                preset,
                 palette,
                 hex,
-                is_custom,
                 christmas,
             } => {
                 config_manager::save_assistant_config(&asst_name, &user_name);
-                config_manager::save_ui_theme(&preset, Some(&hex), is_custom);
+                config_manager::save_ui_color(&hex);
+                config_manager::save_christmas_theme(christmas);
                 self.ui_bridge.set_assistant_name(&asst_name);
-                self.active_preset = preset;
-                self.custom_color_active = is_custom;
-                self.pal_tgt = palette;
+                self.base_hex = hex;
+                self.base_palette = palette;
+                if !lock_in {
+                    self.pal_tgt = palette;
+                }
                 self.christmas_mode = christmas;
-                self.snow_enabled = christmas;
+                self.saved_christmas = christmas;
                 self.ui_bridge.write_log("SYS: Customisation saved.");
             }
             CustomizeAction::Cancel {
-                preset,
                 palette,
+                hex,
                 christmas,
             } => {
-                self.active_preset = preset;
-                self.pal_tgt = palette;
+                self.base_hex = hex;
+                self.base_palette = palette;
+                if !lock_in {
+                    self.pal_tgt = palette;
+                }
                 self.christmas_mode = christmas;
-                self.snow_enabled = christmas;
+                self.saved_christmas = christmas;
             }
             CustomizeAction::None => {}
         }
@@ -1253,27 +1359,45 @@ impl eframe::App for JarvisApp {
     }
 }
 
-fn check_autostart_enabled() -> bool {
+fn reg_has_value(name: &str) -> bool {
     let mut cmd = Command::new("reg");
     configure_hidden(&mut cmd);
     cmd.args([
         "query",
         r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
         "/v",
-        "JARVIS",
+        name,
     ])
     .output()
     .map(|o| o.status.success())
     .unwrap_or(false)
 }
 
-fn set_autostart_enabled(enable: bool) {
+fn reg_delete_value(name: &str) {
     let mut cmd = Command::new("reg");
     configure_hidden(&mut cmd);
+    let _ = cmd
+        .args([
+            "delete",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            name,
+            "/f",
+        ])
+        .output();
+}
+
+fn check_autostart_enabled() -> bool {
+    reg_has_value("JARVIS") || reg_has_value("JARVIS_AI")
+}
+
+fn set_autostart_enabled(enable: bool) {
     if enable {
         let exe = std::env::current_exe()
             .map(|p| format!("\"{}\"", p.display()))
             .unwrap_or_default();
+        let mut cmd = Command::new("reg");
+        configure_hidden(&mut cmd);
         let _ = cmd
             .args([
                 "add",
@@ -1287,16 +1411,11 @@ fn set_autostart_enabled(enable: bool) {
                 "/f",
             ])
             .output();
+        // Clean up legacy Python key so JARVIS doesn't double-launch on login.
+        reg_delete_value("JARVIS_AI");
     } else {
-        let _ = cmd
-            .args([
-                "delete",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "JARVIS",
-                "/f",
-            ])
-            .output();
+        reg_delete_value("JARVIS");
+        reg_delete_value("JARVIS_AI");
     }
 }
 

@@ -25,6 +25,44 @@ fn extract_video_id(url: &str) -> Option<String> {
     re.captures(url).map(|c| c[1].to_string())
 }
 
+/// Extract a balanced JSON `[...]` array immediately after `marker` (e.g. `"\"captionTracks\":"`),
+/// handling nested arrays like `"name":{"runs":[{"text":"English"}]}` and quoted `]` safely.
+pub(crate) fn extract_json_array_after(haystack: &str, marker: &str) -> Option<String> {
+    let idx = haystack.find(marker)?;
+    let rest = &haystack[idx + marker.len()..];
+    let start = rest.find('[')?;
+    let bytes = rest.as_bytes();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    for (rel_i, &b) in bytes[start..].iter().enumerate() {
+        if esc {
+            esc = false;
+            continue;
+        }
+        if in_str {
+            if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'[' => depth += 1,
+            b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(rest[start..=start + rel_i].to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 async fn fetch_captions_text(vid: &str) -> anyhow::Result<String> {
     let client = yt_client()?;
     let watch_url = format!("https://www.youtube.com/watch?v={vid}");
@@ -36,11 +74,9 @@ async fn fetch_captions_text(vid: &str) -> anyhow::Result<String> {
         .text()
         .await?;
 
-    let re_cap = Regex::new(r#""captionTracks":(\[.*?\])"#)?;
-    let caps = re_cap
-        .captures(&html)
+    let tracks_raw = extract_json_array_after(&html, "\"captionTracks\":")
         .ok_or_else(|| anyhow::anyhow!("No captions found for this video"))?;
-    let tracks: Value = serde_json::from_str(&caps[1])?;
+    let tracks: Value = serde_json::from_str(&tracks_raw)?;
     let arr = tracks
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("Invalid captionTracks"))?;
@@ -71,11 +107,7 @@ async fn fetch_captions_text(vid: &str) -> anyhow::Result<String> {
     let re_text = Regex::new(r"(?s)<text[^>]*>(.*?)</text>")?;
     let mut words = Vec::new();
     for m in re_text.captures_iter(&xml) {
-        let cleaned = m[1]
-            .replace("&amp;", "&")
-            .replace("&#39;", "'")
-            .replace("&quot;", "\"")
-            .replace('\n', " ");
+        let cleaned = crate::actions::web_search::decode_html_entities(&m[1]).replace('\n', " ");
         let t = cleaned.trim();
         if !t.is_empty() {
             words.push(t.to_string());
@@ -200,11 +232,15 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
             let Ok(body) = html.text().await else {
                 return "Failed reading YouTube response.".to_string();
             };
+            let scope = body
+                .find("\"videoDetails\":{")
+                .map(|i| &body[i..])
+                .unwrap_or(&body);
             let grab = |pat: &str| -> Option<String> {
                 Regex::new(pat)
                     .ok()?
-                    .captures(&body)
-                    .map(|c| c[1].to_string())
+                    .captures(scope)
+                    .map(|c| c[1].replace("\\\"", "\"").replace("\\/", "/"))
             };
             let mut lines = Vec::new();
             if let Some(t) = grab(r#""title":"([^"]+)""#) {
@@ -274,5 +310,18 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
             }
         }
         _ => format!("Unknown YouTube action: '{action}'. Available: play, summarize, get_info, trending."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_caption_tracks_nested_json_array() {
+        let html = r#"{"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[{"baseUrl":"https://ex.com?x=1","name":{"runs":[{"text":"English [Auto]"}]},"languageCode":"en"}]}}}"#;
+        let arr_str = extract_json_array_after(html, "\"captionTracks\":").expect("array");
+        let parsed: Value = serde_json::from_str(&arr_str).expect("valid json array");
+        assert_eq!(parsed.as_array().unwrap().len(), 1);
     }
 }

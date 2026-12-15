@@ -62,19 +62,39 @@ const APP_ALIASES: &[(&str, &str)] = &[
     ("epic games", "EpicGamesLauncher"),
 ];
 
-fn normalize(raw: &str) -> String {
+pub(crate) fn match_alias(raw: &str) -> Option<&'static str> {
     let key = raw.trim().to_lowercase();
+    if key.is_empty() {
+        return None;
+    }
     for &(alias, win_name) in APP_ALIASES {
         if alias == key {
-            return win_name.to_string();
+            return Some(win_name);
         }
     }
-    for &(alias, win_name) in APP_ALIASES {
-        if key.contains(alias) || alias.contains(&key) {
-            return win_name.to_string();
+    // Whole-word match only when query is at least 3 chars so `"c"`/`"wordpad"`/`"github desktop"`
+    // cannot accidentally trigger `"chrome"` / `"winword"` / `"git-bash"`.
+    if key.chars().count() >= 3 {
+        let words: Vec<&str> = key
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        for &(alias, win_name) in APP_ALIASES {
+            if !alias.contains(' ') && words.contains(&alias) {
+                return Some(win_name);
+            }
+            if alias.contains(' ') && key == alias {
+                return Some(win_name);
+            }
         }
     }
-    raw.trim().to_string()
+    None
+}
+
+fn normalize(raw: &str) -> String {
+    match_alias(raw)
+        .map(String::from)
+        .unwrap_or_else(|| raw.trim().to_string())
 }
 
 fn find_in_path(exe: &str) -> bool {
@@ -89,9 +109,9 @@ fn find_in_path(exe: &str) -> bool {
 fn try_launch_windows(target: &str) -> bool {
     let base = target.split('.').next().unwrap_or(target);
     if find_in_path(target) || find_in_path(base) {
-        let mut cmd = Command::new("cmd");
-        configure_hidden(&mut cmd);
-        if cmd.args(["/C", "start", "", target]).spawn().is_ok() {
+        // Launch directly via open::that_detached (ShellExecuteW) or Command::new without `cmd /C start`
+        // so shell metacharacters in app names cannot inject commands.
+        if open::that_detached(target).is_ok() || Command::new(target).spawn().is_ok() {
             thread::sleep(Duration::from_millis(600));
             return true;
         }
@@ -132,5 +152,20 @@ pub fn run(params: &Value, ui: &UiBridge) -> String {
         format!("Opened {app_name}.")
     } else {
         format!("Could not confirm that {app_name} launched. It may still be loading, or it might not be installed.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alias_matching_avoids_false_substrings() {
+        assert_eq!(match_alias("wordpad"), None);
+        assert_eq!(match_alias("github desktop"), None);
+        assert_eq!(match_alias("c"), None);
+        assert_eq!(match_alias("chrome"), Some("chrome"));
+        assert_eq!(match_alias("google chrome"), Some("chrome"));
+        assert_eq!(match_alias("open notepad"), Some("notepad.exe"));
     }
 }

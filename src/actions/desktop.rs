@@ -8,7 +8,7 @@ use chrono::{DateTime, Local};
 use serde_json::Value;
 
 use crate::actions::win_input;
-use crate::core::paths::{configure_hidden, desktop_dir};
+use crate::core::paths::{configure_hidden, data_dir, desktop_dir, is_within_home};
 use crate::ui::UiBridge;
 
 fn category_for_ext(ext: &str) -> &'static str {
@@ -51,7 +51,7 @@ fn set_wallpaper(path: &Path) -> String {
         return format!("Unsupported format: .{ext}. Use jpg, png, bmp or webp.");
     }
     let final_path = if matches!(ext.as_str(), "webp" | "png") {
-        let bmp = std::env::temp_dir().join("jarvis_wallpaper.bmp");
+        let bmp = data_dir().join("jarvis_wallpaper.bmp");
         if let Ok(img) = image::open(path) {
             if img.to_rgb8().save_with_format(&bmp, image::ImageFormat::Bmp).is_ok() {
                 bmp
@@ -213,10 +213,10 @@ fn list_desktop() -> String {
             let count = fs::read_dir(&p)
                 .map(|r| r.count().to_string())
                 .unwrap_or_else(|_| "?".into());
-            items.push(format!("📁 {name}/ ({count} items)"));
+            items.push(format!("[DIR] {name}/ ({count} items)"));
         } else {
             let sz = p.metadata().map(|m| m.len()).unwrap_or(0);
-            items.push(format!("📄 {name} ({})", fmt_size(sz)));
+            items.push(format!("[FILE] {name} ({})", fmt_size(sz)));
         }
     }
     if items.is_empty() {
@@ -280,29 +280,38 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
             if p.is_empty() {
                 return "No image path provided.".to_string();
             }
-            set_wallpaper(Path::new(p))
+            let path = Path::new(p);
+            if !is_within_home(path) {
+                return format!("Access denied: {}", path.display());
+            }
+            set_wallpaper(path)
         }
         "wallpaper_url" => {
             let url = params.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
             if url.is_empty() {
                 return "No URL provided.".to_string();
             }
-            let ext = url
+            let raw_ext = url
                 .split('?')
                 .next()
                 .and_then(|u| Path::new(u).extension())
                 .and_then(|e| e.to_str())
-                .unwrap_or("jpg");
-            let tmp = std::env::temp_dir().join(format!("jarvis_wp_dl.{ext}"));
+                .unwrap_or("jpg")
+                .to_ascii_lowercase();
+            let clean_ext = if matches!(raw_ext.as_str(), "jpg" | "jpeg" | "png" | "bmp" | "webp") {
+                raw_ext.as_str()
+            } else {
+                "jpg"
+            };
+            // Save persistently under %LOCALAPPDATA%\Jarvis so Windows retains the wallpaper across reboots.
+            let dest = data_dir().join(format!("wallpaper.{clean_ext}"));
             match reqwest::get(url).await {
                 Ok(resp) => match resp.bytes().await {
                     Ok(bytes) => {
-                        if fs::write(&tmp, &bytes).is_ok() {
-                            let res = set_wallpaper(&tmp);
-                            let _ = fs::remove_file(&tmp);
-                            res
+                        if fs::write(&dest, &bytes).is_ok() {
+                            set_wallpaper(&dest)
                         } else {
-                            "Failed writing temporary wallpaper.".to_string()
+                            "Failed writing wallpaper file.".to_string()
                         }
                     }
                     Err(e) => format!("Failed downloading wallpaper: {e}"),

@@ -1,4 +1,9 @@
-//! Uncapped-FPS GPU Christmas Snow-Globe Orb & Smooth Classic HUD renderer.
+//! Uncapped-FPS GPU renderer matching `ui.py` `HudCanvas` 1:1
+//! — grid dots, 10 halo glow rings, expanding pulse rings, 3 spinning arc rings,
+//! 2 counter-rotating scanner arcs, 36 radial ticks, crosshair, 4 corner brackets,
+//! 8-layer glowing core orb, assistant name, status label, and 36-bar waveform.
+//! When `christmas_mode == true`, layers snowdrift & corner crystalline snowflakes
+//! directly around the exact `ui.py` HUD elements without replacing any classic element!
 
 use std::f32::consts::TAU;
 
@@ -6,14 +11,11 @@ use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Rounding, S
 use rand::Rng;
 
 use crate::ui::animations::{SmoothValue, SpringFloat};
-use crate::ui::christmas_assets::{
-    draw_christmas_star, draw_fairy_bulb, draw_holly_cluster, draw_ornament_cap,
-};
+use crate::ui::christmas_assets::draw_snowflake;
 use crate::ui::snow_engine::SnowSimulation;
 use crate::ui::theme::{lerp_color, with_alpha, Palette};
 
 pub const WAVEFORM_BARS: usize = 36;
-const FAIRY_BULBS: usize = 12;
 
 #[derive(Debug, Clone)]
 struct Stardust {
@@ -23,16 +25,6 @@ struct Stardust {
     vy: f32,
     life: f32,
     radius: f32,
-    gold: bool,
-}
-
-#[derive(Debug, Clone)]
-struct GlobeFlake {
-    nx: f32, // normalized -1..1 inside orb
-    ny: f32,
-    vy: f32,
-    phase: f32,
-    size: f32,
 }
 
 pub struct ChristmasOrbState {
@@ -46,36 +38,23 @@ pub struct ChristmasOrbState {
     pub pulses: Vec<f32>,
     pub waveform: Vec<SmoothValue>,
     stardust: Vec<Stardust>,
-    globe_flakes: Vec<GlobeFlake>,
     bg_snow: SnowSimulation,
 }
 
 impl ChristmasOrbState {
     pub fn new() -> Self {
-        let mut rng = rand::thread_rng();
-        let mut globe_flakes = Vec::with_capacity(28);
-        for _ in 0..28 {
-            globe_flakes.push(GlobeFlake {
-                nx: rng.gen_range(-0.85..0.85),
-                ny: rng.gen_range(-0.85..0.85),
-                vy: rng.gen_range(0.10..0.28),
-                phase: rng.gen_range(0.0..TAU),
-                size: rng.gen_range(1.1..2.4),
-            });
-        }
         Self {
             time: 0.0,
             scale: SpringFloat::new(1.0, 140.0, 14.0),
-            halo: SpringFloat::new(62.0, 80.0, 12.0),
+            halo: SpringFloat::new(58.0, 80.0, 12.0),
             speech_energy: SmoothValue::new(0.0, 9.5),
-            rings: [0.0, 2.1, 4.2],
+            rings: [0.0, 120.0_f32.to_radians(), 240.0_f32.to_radians()],
             scan1: 0.0,
             scan2: std::f32::consts::PI,
-            pulses: vec![0.15, 0.55],
+            pulses: vec![0.0, 0.35, 0.70],
             waveform: (0..WAVEFORM_BARS).map(|_| SmoothValue::new(3.0, 14.0)).collect(),
             stardust: Vec::with_capacity(64),
-            globe_flakes,
-            bg_snow: SnowSimulation::new(65, 520.0, 520.0),
+            bg_snow: SnowSimulation::new(55, 520.0, 520.0),
         }
     }
 
@@ -92,8 +71,7 @@ impl ChristmasOrbState {
                 vx: ang.cos() * spd,
                 vy: ang.sin() * spd - 18.0,
                 life: 1.0,
-                radius: rng.gen_range(1.6..3.4),
-                gold: rng.gen_bool(0.65),
+                radius: rng.gen_range(1.6..3.0),
             });
         }
     }
@@ -122,100 +100,90 @@ impl ChristmasOrbState {
         self.speech_energy.target = energy_target;
         let energy = self.speech_energy.step(dt);
 
-        // Smooth organic breathing + speech scale
-        let breath = (self.time * 1.9).sin() * 0.012;
-        self.scale.target = if muted {
-            0.97 + breath * 0.3
+        // Smooth target scale & halo matching ui.py _step
+        if muted {
+            self.scale.target = 1.0;
+            self.halo.target = 22.0;
         } else if speaking {
-            1.04 + energy * 0.055 + (self.time * 7.5).sin() * 0.014
+            let wobble = (self.time * 7.5).sin() * 0.032 + 0.08 * energy.min(1.0);
+            self.scale.target = 1.05 + wobble;
+            self.halo.target = 152.0 + 36.0 * (self.time * 6.0).sin().abs();
         } else {
-            1.0 + breath
-        };
+            self.scale.target = 1.0 + 0.006 * (self.time * 2.0).sin();
+            self.halo.target = 56.0 + 10.0 * (self.time * 1.4).sin();
+        }
         self.scale.step(dt);
-
-        self.halo.target = if muted {
-            28.0
-        } else if speaking {
-            135.0 + energy * 55.0
-        } else {
-            68.0 + (self.time * 1.6).sin() * 10.0
-        };
         self.halo.step(dt);
 
-        // Rotating rings & scanners
-        let mul = if speaking { 2.2 } else { 1.0 };
-        self.rings[0] = (self.rings[0] + 0.34 * mul * dt).rem_euclid(TAU);
-        self.rings[1] = (self.rings[1] - 0.26 * mul * dt).rem_euclid(TAU);
-        self.rings[2] = (self.rings[2] + 0.52 * mul * dt).rem_euclid(TAU);
-        self.scan1 = (self.scan1 + 1.35 * mul * dt).rem_euclid(TAU);
-        self.scan2 = (self.scan2 - 0.92 * mul * dt).rem_euclid(TAU);
+        // Spin ring speeds matching ui.py line 407 [1.3, -0.9, 2.0] / [0.55, -0.35, 0.9] deg/tick at 60Hz
+        let ring_speeds = if speaking {
+            [1.36f32, -0.94, 2.09]
+        } else {
+            [0.58f32, -0.37, 0.94]
+        };
+        for i in 0..3 {
+            self.rings[i] = (self.rings[i] + ring_speeds[i] * dt).rem_euclid(TAU);
+        }
+        self.scan1 = (self.scan1 + (if speaking { 3.1 } else { 1.36 }) * dt).rem_euclid(TAU);
+        self.scan2 = (self.scan2 - (if speaking { 2.1 } else { 0.78 }) * dt).rem_euclid(TAU);
 
-        // Expanding pulse rings (0..1 normalized)
-        let p_spd = if speaking { 0.48 } else { 0.22 };
+        // Expanding pulse rings (0.0 -> 1.0 normalized to fw * 0.74)
+        let p_spd = if speaking { 0.72 } else { 0.34 };
         for p in &mut self.pulses {
             *p += p_spd * dt;
         }
         self.pulses.retain(|&p| p < 1.0);
-        if self.pulses.len() < 3 && (self.pulses.is_empty() || *self.pulses.last().unwrap() > 0.34) {
+        if self.pulses.len() < 3
+            && (self.pulses.is_empty()
+                || self.pulses.last().copied().unwrap_or(1.0) > if speaking { 0.28 } else { 0.42 })
+        {
             self.pulses.push(0.0);
         }
 
-        // Interior snow-globe flakes
-        for gf in &mut self.globe_flakes {
-            gf.phase += dt * (1.2 + energy * 1.8);
-            gf.nx += (gf.phase.sin() * 0.16 + if speaking { 0.25 } else { 0.0 }) * dt;
-            gf.ny += gf.vy * (1.0 + energy * 0.9) * dt;
-            if gf.ny > 0.88 {
-                gf.ny = -0.86;
+        // Speaking particles matching ui.py lines 421-433
+        if speaking && self.stardust.len() < 56 {
+            let mut rng = rand::thread_rng();
+            if rng.gen::<f32>() < (16.0 * dt).min(0.6) {
+                let fw = width.min(height * 0.90);
+                let cx = width * 0.5;
+                let cy = height * 0.45;
+                let r_s = fw * 0.28;
+                let ang = rng.gen_range(0.0..TAU);
+                let spd = rng.gen_range(54.0..144.0);
+                self.stardust.push(Stardust {
+                    x: cx + ang.cos() * r_s,
+                    y: cy + ang.sin() * r_s,
+                    vx: ang.cos() * spd,
+                    vy: ang.sin() * spd - 24.0,
+                    life: 1.0,
+                    radius: 2.5,
+                });
             }
-            if gf.nx > 0.88 {
-                gf.nx = -0.86;
-            } else if gf.nx < -0.88 {
-                gf.nx = 0.86;
-            }
-        }
-
-        // Stardust particles on speech
-        let mut rng = rand::thread_rng();
-        if speaking && rng.gen::<f32>() < dt * 18.0 && self.stardust.len() < 72 {
-            let cx = width * 0.5;
-            let cy = height * 0.47;
-            let r = width.min(height) * 0.25;
-            let ang = rng.gen_range(0.0..TAU);
-            let spd = rng.gen_range(35.0..95.0);
-            self.stardust.push(Stardust {
-                x: cx + ang.cos() * r,
-                y: cy + ang.sin() * r,
-                vx: ang.cos() * spd,
-                vy: ang.sin() * spd - 14.0,
-                life: 1.0,
-                radius: rng.gen_range(1.4..3.0),
-                gold: rng.gen_bool(0.7),
-            });
         }
         for sd in &mut self.stardust {
             sd.x += sd.vx * dt;
             sd.y += sd.vy * dt;
-            sd.vx *= (-2.2 * dt).exp();
-            sd.vy *= (-2.2 * dt).exp();
-            sd.life -= dt * 1.15;
+            let damp = 0.16f32.powf(dt);
+            sd.vx *= damp;
+            sd.vy *= damp;
+            sd.life -= 1.65 * dt;
         }
         self.stardust.retain(|s| s.life > 0.0);
 
-        // Smooth 36-bar harmonic waveform (ZERO random.randint jitter!)
+        // 36-bar waveform matching ui.py lines 584-596 smoothed at uncapped FPS
         for (i, bar) in self.waveform.iter_mut().enumerate() {
-            let norm = (i as f32 / (WAVEFORM_BARS - 1) as f32) * 2.0 - 1.0; // -1..1
-            let bell = (-norm * norm * 2.6).exp();
+            let fi = i as f32 / (WAVEFORM_BARS - 1) as f32;
+            let bell = (1.0 - (fi - 0.5).abs() * 1.45).clamp(0.15, 1.0);
             let tgt = if muted {
-                2.2
+                2.0
             } else if speaking {
-                let h1 = (self.time * 8.5 + i as f32 * 0.52).sin();
-                let h2 = (self.time * 13.2 - i as f32 * 0.85).cos();
-                let h3 = (self.time * 4.8 + i as f32 * 0.28).sin();
+                let h1 = (self.time * 8.8 + i as f32 * 0.52).sin();
+                let h2 = (self.time * 13.4 - i as f32 * 0.85).cos();
+                let h3 = (self.time * 5.0 + i as f32 * 0.28).sin();
                 let wave = (0.5 + 0.5 * (h1 * 0.5 + h2 * 0.3 + h3 * 0.2)).clamp(0.0, 1.0);
-                3.0 + (16.5 * energy.min(1.2) * (0.28 + 0.72 * bell) * (0.35 + 0.65 * wave))
+                3.0 + (17.0 * energy.min(1.2) * (0.3 + 0.7 * bell) * (0.35 + 0.65 * wave))
             } else {
-                2.8 + 2.2 * (self.time * 2.6 + i as f32 * 0.42).sin().abs() * (0.4 + 0.6 * bell)
+                3.0 + 2.0 * (self.time * 5.4 + i as f32 * 0.6).sin()
             };
             bar.target = tgt;
             bar.step(dt);
@@ -232,6 +200,7 @@ impl ChristmasOrbState {
         muted: bool,
         hud_state: &str,
         christmas_mode: bool,
+        lock_in_mode: bool,
     ) {
         let w = rect.width();
         let h = rect.height();
@@ -239,409 +208,274 @@ impl ChristmasOrbState {
             return;
         }
 
-        // Clip strictly to HUD canvas rect
         let p = p.with_clip_rect(rect);
 
-        // 1. Background
+        // 1. Background fill
         p.rect_filled(rect, 0.0, pal.bg);
 
-        let fw = w.min(h * 0.90);
+        // 2. Classic `ui.py` 48px grid dots
+        let dot_col = pal.pri_gho;
+        let mut x = rect.left();
+        while x < rect.right() {
+            let mut y = rect.top();
+            while y < rect.bottom() {
+                p.circle_filled(pos2(x, y), 1.0, dot_col);
+                y += 48.0;
+            }
+            x += 48.0;
+        }
+
+        // Optional Christmas HUD backdrop: falling HUD snow + bottom snowdrift mound
+        // layered gently around the classic HUD without replacing a single element!
+        if christmas_mode {
+            self.bg_snow.render(&p, rect, true, 0.72);
+        }
+
+        let fw = w.min(h * 0.88);
         let cx = rect.center().x;
-        let cy = rect.top() + h * 0.46;
+        let cy = rect.top() + h * 0.44;
         let center = pos2(cx, cy);
-
-        if christmas_mode {
-            // Deep starry winter night sky + seamless continuous Aurora Borealis ribbons
-            for band in 0..3 {
-                let fb = band as f32;
-                let y_base = rect.top() + h * (0.13 + fb * 0.10);
-                let col = match band {
-                    0 => Color32::from_rgba_unmultiplied(36, 195, 138, 22),
-                    1 => Color32::from_rgba_unmultiplied(52, 160, 225, 18),
-                    _ => Color32::from_rgba_unmultiplied(135, 85, 220, 14),
-                };
-                let steps = 40usize;
-                let mut pts = Vec::with_capacity(steps + 1);
-                for s in 0..=steps {
-                    let t = s as f32 / steps as f32;
-                    let x = rect.left() + w * t;
-                    let y = y_base
-                        + (t * TAU * 1.15 + self.time * (0.42 + fb * 0.14) + fb * 1.9).sin()
-                            * (16.0 + fb * 5.0);
-                    pts.push(pos2(x, y));
-                }
-                p.add(egui::Shape::line(pts.clone(), Stroke::new(34.0 - fb * 4.0, col)));
-                p.add(egui::Shape::line(
-                    pts,
-                    Stroke::new(14.0 - fb * 2.0, with_alpha(col, col.a().saturating_add(14))),
-                ));
-            }
-            // Background twinkling stars
-            for i in 0..22 {
-                let fi = i as f32;
-                let sx = rect.left() + ((fi * 97.3 + 23.0) % w.max(1.0));
-                let sy = rect.top() + ((fi * 53.7 + 14.0) % (h * 0.65).max(1.0));
-                let tw = (0.35 + 0.65 * (self.time * (1.8 + (fi % 3.0)) + fi).sin().abs()) * 165.0;
-                p.circle_filled(
-                    pos2(sx, sy),
-                    1.0 + (fi % 2.0) * 0.6,
-                    Color32::from_rgba_unmultiplied(240, 248, 255, tw as u8),
-                );
-            }
-            // Background snow + drift inside HUD
-            self.bg_snow.render(&p, rect, true, 0.85);
-        } else {
-            // Classic grid dots
-            let dot_col = with_alpha(pal.pri_gho, 180);
-            let mut x = rect.left() + 24.0;
-            while x < rect.right() {
-                let mut y = rect.top() + 24.0;
-                while y < rect.bottom() {
-                    p.circle_filled(pos2(x, y), 1.0, dot_col);
-                    y += 42.0;
-                }
-                x += 42.0;
-            }
-        }
-
-        let orb_r = (fw * 0.245 * self.scale.value).max(24.0);
+        let r_face = fw * 0.31;
         let halo_v = self.halo.value.clamp(10.0, 220.0);
+        let active_col = if muted { pal.muted_c } else { pal.pri };
 
-        // 2. Soft halo glow rings
-        let halo_base = if muted {
-            pal.muted_c
-        } else if christmas_mode {
-            if speaking {
-                Color32::from_rgb(255, 209, 102)
-            } else {
-                pal.pri
-            }
-        } else {
-            pal.pri
-        };
-        for i in 0..7 {
-            let frac = (i as f32 + 1.0) / 7.0;
-            let r = orb_r * (1.72 - i as f32 * 0.10);
-            let a = (halo_v * 0.11 * frac * frac).clamp(2.0, 24.0) as u8;
-            p.circle_filled(center, r, with_alpha(halo_base, a));
+        // 3. Halo glow: 10 concentric stroked circles (`ui.py` lines 459-465)
+        for i in 0..10 {
+            let r = r_face * (1.8 - i as f32 * 0.08);
+            let frc = 1.0 - i as f32 / 10.0;
+            let a = (halo_v * 0.14 * frc).clamp(0.0, 255.0) as u8;
+            p.circle_stroke(center, r, Stroke::new(1.5_f32, with_alpha(active_col, a)));
         }
 
-        // 3. Expanding pulse rings
+        // 4. Expanding pulse rings (`ui.py` lines 468-472)
         for &pr in &self.pulses {
-            let r = orb_r + pr * fw * 0.28;
-            let a = ((1.0 - pr) * 160.0).clamp(0.0, 255.0) as u8;
-            p.circle_stroke(center, r, Stroke::new(1.4_f32, with_alpha(halo_base, a)));
+            let r = pr * fw * 0.74;
+            let a = ((1.0 - pr) * 230.0).clamp(0.0, 255.0) as u8;
+            p.circle_stroke(center, r, Stroke::new(1.5_f32, with_alpha(active_col, a)));
         }
 
-        // 4. Concentric rotating HUD rings / Holly Wreath + 12 Fairy Lights
-        if christmas_mode {
-            let wreath_r = fw * 0.375;
-            // Evergreen wreath ring
-            p.circle_stroke(
-                center,
-                wreath_r,
-                Stroke::new(4.2_f32, Color32::from_rgba_unmultiplied(16, 110, 56, 205)),
-            );
-            p.circle_stroke(
-                center,
-                wreath_r + 2.4,
-                Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(46, 190, 106, 110)),
-            );
-            // Outer thin golden halo ring
-            p.circle_stroke(
-                center,
-                fw * 0.425,
-                Stroke::new(1.1_f32, with_alpha(pal.acc, 95)),
-            );
-
-            // 12 orbiting twinkling fairy lights + holly berries along wreath
-            let bulb_cols = [
-                Color32::from_rgb(255, 209, 102),
-                Color32::from_rgb(255, 77, 94),
-                Color32::from_rgb(46, 230, 138),
-                Color32::from_rgb(125, 211, 252),
-            ];
-            for i in 0..FAIRY_BULBS {
-                let ang = self.rings[0] * 0.35 + (i as f32) * (TAU / FAIRY_BULBS as f32);
-                let bpos = center + vec2(ang.cos(), ang.sin()) * wreath_r;
-                let tw = 0.65 + 0.55 * (self.time * 3.1 + i as f32 * 0.95).sin();
-                draw_fairy_bulb(&p, bpos, (fw * 0.0085).clamp(2.4, 4.4), bulb_cols[i % 4], tw);
-
-                // Tiny ruby holly berries midway between bulbs
-                let mid_ang = ang + TAU / (FAIRY_BULBS as f32 * 2.0);
-                let mpos = center + vec2(mid_ang.cos(), mid_ang.sin()) * wreath_r;
-                p.circle_filled(mpos, 2.2, Color32::from_rgb(225, 36, 56));
-                p.circle_filled(
-                    mpos + vec2(3.5 * mid_ang.sin(), -3.5 * mid_ang.cos()),
-                    1.7,
-                    Color32::from_rgb(240, 60, 78),
-                );
-            }
-
-            // Golden filigree & candy-cane rotating scanner arcs
-            draw_arc(&p, center, fw * 0.335, self.rings[1], 1.35, 2.4, with_alpha(pal.acc, 200));
-            draw_arc(
-                &p,
-                center,
-                fw * 0.335,
-                self.rings[1] + std::f32::consts::PI,
-                1.35,
-                2.4,
-                with_alpha(pal.acc, 180),
-            );
-            // Candy-cane striped scanner arc
-            for seg in 0..6 {
-                let a0 = self.scan1 + seg as f32 * 0.16;
-                let col = if seg % 2 == 0 {
-                    Color32::from_rgb(245, 58, 74)
-                } else {
-                    Color32::from_rgb(245, 250, 255)
-                };
-                draw_arc(&p, center, fw * 0.305, a0, 0.12, 3.0, with_alpha(col, 215));
-            }
-            draw_arc(&p, center, fw * 0.305, self.scan2, 0.85, 1.8, with_alpha(pal.acc2, 165));
-        } else {
-            // Classic spinning cyan HUD arcs
-            for (idx, &(rf, lw, span)) in [(0.40f32, 2.8f32, 1.6f32), (0.34, 2.0, 1.1), (0.29, 1.3, 0.8)]
-                .iter()
-                .enumerate()
-            {
-                let r = fw * rf;
-                let a = (halo_v * (1.2 - idx as f32 * 0.2)).clamp(40.0, 240.0) as u8;
-                let col = with_alpha(if muted { pal.muted_c } else { pal.pri }, a);
-                draw_arc(&p, center, r, self.rings[idx], span, lw, col);
-                draw_arc(
-                    &p,
-                    center,
-                    r,
-                    self.rings[idx] + std::f32::consts::PI,
-                    span,
-                    lw,
-                    col,
-                );
-            }
-            draw_arc(&p, center, fw * 0.43, self.scan1, 0.95, 2.2, with_alpha(pal.pri, 220));
-            draw_arc(&p, center, fw * 0.43, self.scan2, 0.75, 1.6, with_alpha(pal.acc, 160));
-        }
-
-        // 5. Corner HUD brackets (+ holly clusters in Christmas mode)
-        let bw = fw * 0.46;
-        let bh = fw * 0.44;
-        let bl = 20.0f32;
-        let bcol = with_alpha(if christmas_mode { pal.acc } else { pal.pri }, 205);
-        for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-            let corner = pos2(cx + sx * bw, cy + sy * bh);
-            p.line_segment(
-                [corner, pos2(corner.x - sx * bl, corner.y)],
-                Stroke::new(1.8_f32, bcol),
-            );
-            p.line_segment(
-                [corner, pos2(corner.x, corner.y - sy * bl)],
-                Stroke::new(1.8_f32, bcol),
-            );
-            if christmas_mode && sy < 0.0 {
-                draw_holly_cluster(
-                    &p,
-                    corner + vec2(-sx * 4.0, 4.0),
-                    (fw * 0.0021).clamp(0.65, 1.05),
-                    if sx < 0.0 { 0.35 } else { -0.35 },
-                    235,
-                );
+        // 5. Spinning arc rings (`ui.py` line 476: 3 concentric segmented rings)
+        let ring_specs = [
+            (0.48f32, 3.0f32, 115.0f32, 78.0f32),
+            (0.40f32, 2.0f32, 78.0f32, 55.0f32),
+            (0.32f32, 1.0f32, 56.0f32, 40.0f32),
+        ];
+        for (idx, &(r_frac, w_r, arc_deg, gap_deg)) in ring_specs.iter().enumerate() {
+            let ring_r = fw * r_frac;
+            let base_rad = self.rings[idx];
+            let a_val = (halo_v * (1.0 - idx as f32 * 0.18)).clamp(35.0, 255.0) as u8;
+            let col = with_alpha(active_col, a_val);
+            let arc_rad = arc_deg.to_radians();
+            let step_rad = (arc_deg + gap_deg).to_radians();
+            let mut offset = 0.0f32;
+            while offset < TAU {
+                draw_arc(&p, center, ring_r, base_rad + offset, arc_rad, w_r, col);
+                offset += step_rad;
             }
         }
 
-        // 6. Core Orb (Christmas Snow-Globe Ornament vs Classic Cyber Orb)
-        if christmas_mode {
-            // Layered radial ruby/crimson glass sphere
-            let core_dark = if muted {
-                Color32::from_rgb(68, 12, 26)
-            } else {
-                Color32::from_rgb(108, 12, 24)
-            };
-            let core_mid = if muted {
-                Color32::from_rgb(125, 22, 48)
-            } else {
-                Color32::from_rgb(176, 24, 42)
-            };
-            let core_bright = if speaking {
-                Color32::from_rgb(255, 168, 92)
-            } else {
-                Color32::from_rgb(232, 68, 82)
-            };
-
-            let layers = 14usize;
-            for i in 0..layers {
-                let frac = 1.0 - (i as f32 / layers as f32);
-                let r = orb_r * frac;
-                let off = vec2(-orb_r * 0.22 * (1.0 - frac), -orb_r * 0.22 * (1.0 - frac));
-                let col = if frac > 0.55 {
-                    lerp_color(core_mid, core_dark, (frac - 0.55) / 0.45)
-                } else {
-                    lerp_color(core_bright, core_mid, frac / 0.55)
-                };
-                p.circle_filled(center + off, r, col);
-            }
-
-            // Swirling interior snow-globe glitter inside orb
-            for gf in &self.globe_flakes {
-                let d2 = gf.nx * gf.nx + gf.ny * gf.ny;
-                if d2 < 0.84 {
-                    let gp = center + vec2(gf.nx * orb_r * 0.90, gf.ny * orb_r * 0.90);
-                    let tw = (120.0 + 125.0 * gf.phase.sin().abs()) as u8;
-                    p.circle_filled(
-                        gp,
-                        gf.size,
-                        Color32::from_rgba_unmultiplied(255, 250, 242, tw),
-                    );
-                }
-            }
-
-            // Curved glass dome specular highlight arc (top-left)
-            draw_arc(
-                &p,
-                center,
-                orb_r * 0.82,
-                std::f32::consts::PI * 1.08,
-                0.78,
-                (orb_r * 0.07).clamp(3.0, 7.5),
-                Color32::from_rgba_unmultiplied(255, 252, 250, 175),
-            );
-            // Subtle bottom rim bounce light
-            draw_arc(
-                &p,
-                center,
-                orb_r * 0.86,
-                0.35,
-                0.70,
-                2.0,
-                Color32::from_rgba_unmultiplied(255, 214, 120, 95),
-            );
-
-            // Golden metallic bezel ring around sphere
-            p.circle_stroke(center, orb_r, Stroke::new(3.2_f32, Color32::from_rgb(240, 190, 72)));
-            p.circle_stroke(
-                center,
-                orb_r + 2.2,
-                Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(255, 234, 155, 165)),
-            );
-
-            // Gold ornament cap + Bethlehem star crowning cleanly above the orb
-            let cap_w = (orb_r * 0.36).clamp(24.0, 52.0);
-            let cap_h = (orb_r * 0.16).clamp(11.0, 22.0);
-            let cap_y = cy - orb_r - cap_h * 0.68;
-            draw_ornament_cap(&p, cx, cap_y, cap_w, cap_h);
-            let star_r = (orb_r * 0.22).clamp(13.0, 28.0);
-            let star_glow = if speaking { 1.25 } else { 0.85 + 0.18 * (self.time * 2.5).sin() };
-            draw_christmas_star(
-                &p,
-                pos2(cx, cap_y - star_r * 1.28),
-                star_r,
-                (self.time * 0.35).sin() * 0.12,
-                star_glow,
-            );
-        } else {
-            let core_col = if muted {
-                Color32::from_rgb(190, 18, 56)
-            } else {
-                pal.pri
-            };
-            for i in (1..=8).rev() {
-                let frac = i as f32 / 8.0;
-                let a = (halo_v * 0.85 * frac).clamp(18.0, 210.0) as u8;
-                p.circle_filled(center, orb_r * frac, with_alpha(core_col, a / 3));
-            }
-            p.circle_stroke(center, orb_r, Stroke::new(2.0_f32, with_alpha(core_col, 220)));
-        }
-
-        // Assistant Name centered cleanly in orb with subtle dark drop shadow
-        let font_sz = (orb_r * 0.22).clamp(12.0, 22.0);
-        let font = FontId::monospace(font_sz);
-        p.text(
-            center + vec2(1.2, 1.2),
-            Align2::CENTER_CENTER,
-            assistant_name,
-            font.clone(),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 190),
+        // 6. Scanners (`ui.py` lines 489-498)
+        let sr = fw * 0.50;
+        let sa = (halo_v * 1.5).clamp(40.0, 255.0) as u8;
+        let ex_rad = if speaking { 75.0f32 } else { 44.0f32 }.to_radians();
+        draw_arc(
+            &p,
+            center,
+            sr,
+            self.scan1,
+            ex_rad,
+            2.5,
+            with_alpha(active_col, sa),
         );
+        draw_arc(
+            &p,
+            center,
+            sr,
+            self.scan2,
+            ex_rad,
+            1.5,
+            with_alpha(pal.acc, sa / 2),
+        );
+
+        // 7. 36 radial tick marks (`ui.py` lines 501-509)
+        let t_out = fw * 0.497;
+        let t_in = fw * 0.474;
+        let tick_col = with_alpha(pal.pri, 140);
+        for deg in (0..360).step_by(10) {
+            let rad = (deg as f32).to_radians();
+            let inn = if deg % 30 == 0 { t_in } else { t_in + 6.0 };
+            p.line_segment(
+                [
+                    pos2(cx + t_out * rad.cos(), cy - t_out * rad.sin()),
+                    pos2(cx + inn * rad.cos(), cy - inn * rad.sin()),
+                ],
+                Stroke::new(1.0_f32, tick_col),
+            );
+        }
+
+        // 8. Crosshair lines (`ui.py` lines 511-517)
+        let ch_r = fw * 0.51;
+        let gap_h = fw * 0.16;
+        let ch_col = with_alpha(pal.pri, (halo_v * 0.5).clamp(20.0, 180.0) as u8);
+        p.line_segment([pos2(cx - ch_r, cy), pos2(cx - gap_h, cy)], Stroke::new(1.0_f32, ch_col));
+        p.line_segment([pos2(cx + gap_h, cy), pos2(cx + ch_r, cy)], Stroke::new(1.0_f32, ch_col));
+        p.line_segment([pos2(cx, cy - ch_r), pos2(cx, cy - gap_h)], Stroke::new(1.0_f32, ch_col));
+        p.line_segment([pos2(cx, cy + gap_h), pos2(cx, cy + ch_r)], Stroke::new(1.0_f32, ch_col));
+
+        // 9. Corner brackets (`ui.py` lines 519-527)
+        let bl = 24.0;
+        let bc = with_alpha(pal.pri, 210);
+        let hl = cx - fw * 0.5;
+        let hr = cx + fw * 0.5;
+        let ht = cy - fw * 0.5;
+        let hb = cy + fw * 0.5;
+        for (bx, by, dx, dy) in [
+            (hl, ht, 1.0f32, 1.0f32),
+            (hr, ht, -1.0, 1.0),
+            (hl, hb, 1.0, -1.0),
+            (hr, hb, -1.0, -1.0),
+        ] {
+            p.line_segment([pos2(bx, by), pos2(bx + dx * bl, by)], Stroke::new(2.0_f32, bc));
+            p.line_segment([pos2(bx, by), pos2(bx, by + dy * bl)], Stroke::new(2.0_f32, bc));
+            // Christmas snowflake ornament outside each classic corner bracket!
+            if christmas_mode {
+                let sf_tint = if lock_in_mode {
+                    Color32::from_rgb(255, 220, 225)
+                } else {
+                    Color32::from_rgb(225, 248, 255)
+                };
+                draw_snowflake(
+                    &p,
+                    pos2(bx - dx * 12.0, by - dy * 10.0),
+                    (fw * 0.028).clamp(7.0, 12.0),
+                    self.time * 0.45 * dx,
+                    195,
+                    sf_tint,
+                    if dx > 0.0 { 0 } else { 2 },
+                    3,
+                );
+            }
+        }
+
+        // 10. Classic 8-layer glowing core orb (`ui.py` lines 539-551)
+        let orb_r = (fw * 0.27 * self.scale.value).max(20.0);
+        let core_base = if muted {
+            Color32::from_rgb(200, 0, 50)
+        } else if lock_in_mode {
+            Color32::from_rgb(135, 8, 16)
+        } else {
+            // Preserve the iconic deep glowing tone `(r*0.24, g*0.28, b*0.43)` matched to active accent color
+            Color32::from_rgb(
+                (pal.pri.r() as f32 * 0.26).clamp(0.0, 255.0) as u8,
+                (pal.pri.g() as f32 * 0.29).clamp(0.0, 255.0) as u8,
+                (pal.pri.b() as f32 * 0.44).clamp(24.0, 255.0) as u8,
+            )
+        };
+        for i in (1..=8).rev() {
+            let r2 = orb_r * (i as f32 / 8.0);
+            let frc = i as f32 / 8.0;
+            let a = (halo_v * 1.1 * frc).clamp(16.0, 235.0) as u8;
+            let col = Color32::from_rgba_unmultiplied(
+                (core_base.r() as f32 * frc).round() as u8,
+                (core_base.g() as f32 * frc).round() as u8,
+                (core_base.b() as f32 * frc).round() as u8,
+                a,
+            );
+            p.circle_filled(center, r2, col);
+        }
+        let name_col = if lock_in_mode {
+            Color32::from_rgba_unmultiplied(
+                255,
+                225,
+                228,
+                (halo_v * 2.2).clamp(160.0, 255.0) as u8,
+            )
+        } else {
+            with_alpha(pal.pri, (halo_v * 2.0).clamp(90.0, 255.0) as u8)
+        };
         p.text(
             center,
             Align2::CENTER_CENTER,
-            assistant_name,
-            font,
-            Color32::WHITE,
+            assistant_name.to_uppercase(),
+            FontId::monospace(14.0),
+            name_col,
         );
 
-        // 7. Stardust burst particles
+        // 11. Speaking particles (`ui.py` lines 554-558)
         for sd in &self.stardust {
-            let a = (sd.life.clamp(0.0, 1.0) * 235.0) as u8;
-            let col = if sd.gold {
-                Color32::from_rgba_unmultiplied(255, 224, 128, a)
-            } else {
-                Color32::from_rgba_unmultiplied(220, 246, 255, a)
-            };
-            p.circle_filled(pos2(rect.left() + sd.x, rect.top() + sd.y), sd.radius, col);
+            let a = (sd.life.clamp(0.0, 1.0) * 255.0) as u8;
+            p.circle_filled(
+                pos2(rect.left() + sd.x, rect.top() + sd.y),
+                sd.radius,
+                with_alpha(pal.pri, a),
+            );
         }
 
-        // 8. Status pill & 36-bar smooth rounded-cap waveform below orb
+        // 12. Status label (`ui.py` lines 560-581)
+        let blink = ((self.time * 2.4) as i32) % 2 == 0;
         let sy = (cy + fw * 0.405).min(rect.bottom() - 56.0);
-        let (badge_txt, badge_col) = if muted {
-            ("⊘  MUTED".to_string(), pal.muted_c)
+        let (st_txt, st_col) = if muted {
+            ("×  MUTED".to_string(), pal.muted_c)
         } else if speaking {
-            ("★  SPEAKING".to_string(), pal.acc)
+            ("●  SPEAKING".to_string(), pal.acc)
+        } else if lock_in_mode {
+            (
+                format!("{}  LOCK IN MODE", if blink { "●" } else { "○" }),
+                pal.pri,
+            )
         } else if hud_state == "THINKING" {
-            ("✦  THINKING".to_string(), pal.acc2)
+            (
+                format!("{}  THINKING", if blink { "◈" } else { "◇" }),
+                pal.acc2,
+            )
         } else if hud_state == "PROCESSING" {
-            ("▶  PROCESSING".to_string(), pal.acc2)
+            (
+                format!("{}  PROCESSING", if blink { "▷" } else { "▶" }),
+                pal.acc2,
+            )
         } else if hud_state == "LISTENING" {
             (
-                if christmas_mode {
-                    "❄  LISTENING".to_string()
-                } else {
-                    "●  LISTENING".to_string()
-                },
+                format!("{}  LISTENING", if blink { "●" } else { "○" }),
                 pal.green,
             )
         } else {
-            (format!("●  {hud_state}"), pal.pri)
+            (format!("{}  {hud_state}", if blink { "●" } else { "○" }), pal.pri)
         };
-
-        let pill_rect = Rect::from_center_size(pos2(cx, sy), vec2(138.0, 24.0));
-        p.rect_filled(pill_rect, Rounding::same(12.0), with_alpha(pal.dark, 215));
-        p.rect_stroke(
-            pill_rect,
-            Rounding::same(12.0),
-            Stroke::new(1.3_f32, with_alpha(badge_col, 210)),
-        );
         p.text(
-            pill_rect.center(),
+            pos2(cx, sy + 10.0),
             Align2::CENTER_CENTER,
-            badge_txt,
+            st_txt,
             FontId::monospace(11.5),
-            badge_col,
+            st_col,
         );
 
-        // Smooth 36-bar waveform
+        // 13. Classic 36-bar rectangular waveform (`ui.py` lines 584-596)
         let wy = sy + 24.0;
-        let max_wf_w = (w - 48.0).min(310.0).max(120.0);
-        let step_x = max_wf_w / WAVEFORM_BARS as f32;
-        let bar_w = (step_x * 0.56).clamp(2.5, 6.0);
-        let wx0 = cx - max_wf_w * 0.5;
-
+        let n_bars = WAVEFORM_BARS;
+        let bw = ((w - 40.0) / n_bars as f32).clamp(4.0, 8.0);
+        let wx0 = cx - (n_bars as f32 * bw) * 0.5;
         for (i, bar) in self.waveform.iter().enumerate() {
-            let hgt = bar.value.clamp(2.2, 22.0);
-            let bx = wx0 + i as f32 * step_x + (step_x - bar_w) * 0.5;
-            let bar_rect = Rect::from_center_size(pos2(bx + bar_w * 0.5, wy), vec2(bar_w, hgt));
-            let frac = (hgt / 20.0).clamp(0.0, 1.0);
-            let col = if muted {
+            let hgt = bar.value.clamp(2.0, 20.0);
+            let cl = if muted {
                 pal.muted_c
             } else if speaking {
-                lerp_color(pal.pri, pal.acc, 0.35 + 0.65 * frac)
-            } else if christmas_mode {
-                lerp_color(pal.green_d, pal.green, frac)
+                if hgt > 12.0 {
+                    pal.pri
+                } else {
+                    pal.pri_dim
+                }
+            } else if lock_in_mode {
+                lerp_color(pal.pri_dim, pal.pri, (hgt / 10.0).clamp(0.0, 1.0))
             } else {
-                lerp_color(pal.pri_dim, pal.pri, frac)
+                pal.border_b
             };
-            p.rect_filled(bar_rect, Rounding::same(bar_w * 0.5), col);
+            let rx = wx0 + i as f32 * bw;
+            let ry = wy + (20.0 - hgt);
+            p.rect_filled(
+                Rect::from_min_size(pos2(rx, ry), vec2((bw - 1.5).max(2.0), hgt)),
+                Rounding::ZERO,
+                cl,
+            );
         }
     }
 }

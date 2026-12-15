@@ -355,6 +355,22 @@ pub fn tool_declarations() -> Value {
             }
         },
         {
+            "name": "get_current_time",
+            "description": "Returns the exact current live local date, time (12-hour and 24-hour), day of week, and timezone offset right now. ALWAYS call this tool whenever the user asks what time or date it is, or before setting a relative reminder ('in 10 minutes'). Never rely on the session start time.",
+            "parameters": { "type": "OBJECT", "properties": {}, "required": [] }
+        },
+        {
+            "name": "lock_in_mode",
+            "description": "Enters or exits Lock In Mode. Turns the entire UI full red and responds with 'At your service, sir.' Call whenever user says 'Jarvis enter lock in mode' (even with commas or punctuation) or 'exit lock in mode'.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "enabled": { "type": "BOOLEAN", "description": "true to enter Lock In Mode (full red), false to exit back to normal UI" }
+                },
+                "required": ["enabled"]
+            }
+        },
+        {
             "name": "save_memory",
             "description": "Save an important personal fact about the user to long-term memory silently. Values must be in English.",
             "parameters": {
@@ -378,7 +394,7 @@ fn build_setup_message() -> (Value, String) {
 
     let now_str = Local::now().format("%A, %B %d, %Y — %I:%M %p").to_string();
     let time_ctx = format!(
-        "[CURRENT DATE & TIME]\nRight now it is: {now_str}\nUse this to calculate exact times for reminders.\n\n"
+        "[SESSION START TIME]\nSession started at: {now_str}\nIMPORTANT: That timestamp is ONLY when this session booted — it goes stale immediately. Whenever the user asks for the current time, date, or day of week, or when calculating relative times/reminders, you MUST call the get_current_time tool first. Never answer with the boot time.\n\n"
     );
     let addr = if !user_name.is_empty() {
         format!("ADDRESS: Always call the user '{user_name}'.")
@@ -455,7 +471,7 @@ pub async fn run_jarvis_live_loop(
     }
 
     let is_speaking = Arc::new(AtomicBool::new(false));
-    let phone_active = Arc::new(AtomicBool::new(false));
+    let last_phone_audio: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     let interrupted = Arc::new(AtomicBool::new(false));
     let briefing_sent = Arc::new(AtomicBool::new(false));
 
@@ -468,14 +484,16 @@ pub async fn run_jarvis_live_loop(
     let (mic_tx, mut mic_rx) = mpsc::channel::<Vec<u8>>(128);
     let _mic_guard = {
         let sp = is_speaking.clone();
-        let pa = phone_active.clone();
+        let pa = last_phone_audio.clone();
         let ui_m = ui.clone();
         match start_mic_capture(
             mic_tx,
             Arc::new(move || {
-                !sp.load(Ordering::Relaxed)
-                    && !ui_m.is_muted()
-                    && !pa.load(Ordering::Relaxed)
+                let phone_busy = pa
+                    .lock()
+                    .map(|t| t.elapsed() < Duration::from_millis(600))
+                    .unwrap_or(false);
+                !sp.load(Ordering::Relaxed) && !ui_m.is_muted() && !phone_busy
             }),
         ) {
             Ok(g) => Some(g),
@@ -717,6 +735,7 @@ pub async fn run_jarvis_live_loop(
 
         let mut out_buf: Vec<String> = Vec::new();
         let mut in_buf: Vec<String> = Vec::new();
+        let mut turn_lockin_handled = false;
         let mut dash_cmd_rx = dashboard.take_command_receiver().await;
         let mut phone_audio_rx = dashboard.take_phone_audio_receiver().await;
         let mut tg_cmd_rx = telegram.take_command_receiver().await;
@@ -729,7 +748,10 @@ pub async fn run_jarvis_live_loop(
                 Some(pcm) = mic_rx.recv() => {
                     if !is_speaking.load(Ordering::Relaxed)
                         && !ui.is_muted()
-                        && !phone_active.load(Ordering::Relaxed)
+                        && !last_phone_audio
+                            .lock()
+                            .map(|t| t.elapsed() < Duration::from_millis(600))
+                            .unwrap_or(false)
                     {
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&pcm);
                         let _ = ws_out_tx.try_send(json!({
@@ -748,7 +770,7 @@ pub async fn run_jarvis_live_loop(
                         None => std::future::pending().await,
                     }
                 } => {
-                    phone_active.store(true, Ordering::Relaxed);
+                    *last_phone_audio.lock() = Some(Instant::now());
                     if !is_speaking.load(Ordering::Relaxed) && !ui.is_muted() {
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&pcm);
                         let _ = ws_out_tx.try_send(json!({
@@ -764,7 +786,9 @@ pub async fn run_jarvis_live_loop(
                 Some(text) = ui_text_rx.recv() => {
                     if !text.trim().is_empty() {
                         *last_user_speech.lock() = Instant::now();
-                        let _ = ws_out_tx.send(client_text_msg(&text)).await;
+                        let outbound = handle_lock_in_intercept(&text, &ui)
+                            .unwrap_or_else(|| with_live_time(&text));
+                        let _ = ws_out_tx.send(client_text_msg(&outbound)).await;
                     }
                 }
                 Some(cmd_text) = async {
@@ -776,7 +800,9 @@ pub async fn run_jarvis_live_loop(
                     if !cmd_text.trim().is_empty() {
                         ui.write_log(&format!("[Web]: {cmd_text}"));
                         *last_user_speech.lock() = Instant::now();
-                        let _ = ws_out_tx.send(client_text_msg(&cmd_text)).await;
+                        let outbound = handle_lock_in_intercept(&cmd_text, &ui)
+                            .unwrap_or_else(|| with_live_time(&cmd_text));
+                        let _ = ws_out_tx.send(client_text_msg(&outbound)).await;
                     }
                 }
                 Some(tg_text) = async {
@@ -788,7 +814,9 @@ pub async fn run_jarvis_live_loop(
                     if !tg_text.trim().is_empty() {
                         ui.write_log(&format!("[Telegram]: {tg_text}"));
                         *last_user_speech.lock() = Instant::now();
-                        let _ = ws_out_tx.send(client_text_msg(&tg_text)).await;
+                        let outbound = handle_lock_in_intercept(&tg_text, &ui)
+                            .unwrap_or_else(|| with_live_time(&tg_text));
+                        let _ = ws_out_tx.send(client_text_msg(&outbound)).await;
                     }
                 }
                 Some(()) = interrupt_rx.recv() => {
@@ -800,7 +828,6 @@ pub async fn run_jarvis_live_loop(
                     ui.write_log("SYS: Interrupted — listening...");
                 }
                 _ = idle_tick.tick() => {
-                    phone_active.store(false, Ordering::Relaxed);
                     let playing = playback.is_playing();
                     if is_speaking.load(Ordering::Relaxed) && !playing {
                         is_speaking.store(false, Ordering::Relaxed);
@@ -883,10 +910,23 @@ pub async fn run_jarvis_live_loop(
                             if !cleaned.is_empty() {
                                 in_buf.push(cleaned);
                                 *last_user_speech.lock() = Instant::now();
+                                if !turn_lockin_handled {
+                                    let joined = in_buf.join(" ");
+                                    if crate::actions::lock_in_mode::is_enter_lock_in(&joined) {
+                                        turn_lockin_handled = true;
+                                        ui.set_lock_in_mode(true);
+                                        ui.write_log("SYS: LOCK IN MODE ENGAGED — UI set to full red.");
+                                    } else if crate::actions::lock_in_mode::is_exit_lock_in(&joined) {
+                                        turn_lockin_handled = true;
+                                        ui.set_lock_in_mode(false);
+                                        ui.write_log("SYS: Lock in mode deactivated — standard UI restored.");
+                                    }
+                                }
                             }
                         }
 
                         if sc.get("turnComplete").and_then(|b| b.as_bool()).unwrap_or(false) {
+                            turn_lockin_handled = false;
                             turn_done_notify.notify_waiters();
                             if interrupted.swap(false, Ordering::SeqCst) {
                                 in_buf.clear();
@@ -898,6 +938,10 @@ pub async fn run_jarvis_live_loop(
                             in_buf.clear();
                             if !full_in.is_empty() {
                                 ui.write_log(&format!("You: {full_in}"));
+                                if crate::actions::lock_in_mode::is_enter_lock_in(&full_in) && !ui.is_lock_in_mode() {
+                                    ui.set_lock_in_mode(true);
+                                    ui.write_log("SYS: LOCK IN MODE ENGAGED — UI set to full red.");
+                                }
                                 session_log.lock().push(format!("User: {full_in}"));
                                 dashboard.broadcast(json!({
                                     "type": "log",
@@ -1089,6 +1133,31 @@ pub async fn run_jarvis_live_loop(
         dashboard.broadcast(json!({"type": "status", "state": "sleeping"})).await;
         tokio::time::sleep(Duration::from_secs(conn_backoff)).await;
     }
+}
+
+fn with_live_time(text: &str) -> String {
+    format!(
+        "[LIVE_TIME: {}] {text}",
+        Local::now().format("%Y-%m-%d %H:%M:%S")
+    )
+}
+
+fn handle_lock_in_intercept(text: &str, ui: &UiBridge) -> Option<String> {
+    if crate::actions::lock_in_mode::is_enter_lock_in(text) {
+        ui.set_lock_in_mode(true);
+        ui.write_log("SYS: LOCK IN MODE ENGAGED — UI set to full red.");
+        return Some(
+            "[LOCK_IN_MODE] Lock in mode is now active and the UI is full red. Respond immediately by saying ONLY the exact words: At your service, sir.".to_string(),
+        );
+    }
+    if crate::actions::lock_in_mode::is_exit_lock_in(text) {
+        ui.set_lock_in_mode(false);
+        ui.write_log("SYS: Lock in mode deactivated.");
+        return Some(
+            "[LOCK_IN_MODE_OFF] Lock in mode is now off and the standard UI has been restored. Acknowledge briefly.".to_string(),
+        );
+    }
+    None
 }
 
 fn client_text_msg(text: &str) -> Value {

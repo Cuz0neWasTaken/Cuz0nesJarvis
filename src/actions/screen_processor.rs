@@ -25,7 +25,8 @@ pub fn capture_screen_image() -> anyhow::Result<DynamicImage> {
         let hbm = CreateCompatibleBitmap(hdc_screen, w, h);
         let old = SelectObject(hdc_mem, hbm);
 
-        BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, 0, 0, SRCCOPY)?;
+        let mut ps_err = false;
+        let blt_res = BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, 0, 0, SRCCOPY);
 
         let mut bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -41,20 +42,31 @@ pub fn capture_screen_image() -> anyhow::Result<DynamicImage> {
         };
 
         let mut bgra = vec![0u8; (w * h * 4) as usize];
-        GetDIBits(
-            hdc_mem,
-            hbm,
-            0,
-            h as u32,
-            Some(bgra.as_mut_ptr() as *mut _),
-            &mut bmi,
-            DIB_RGB_COLORS,
-        );
+        if blt_res.is_ok() {
+            let lines = GetDIBits(
+                hdc_mem,
+                hbm,
+                0,
+                h as u32,
+                Some(bgra.as_mut_ptr() as *mut _),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            if lines == 0 {
+                ps_err = true;
+            }
+        }
 
+        // Always restore and release GDI handles even when BitBlt or GetDIBits fails.
         SelectObject(hdc_mem, old);
         let _ = DeleteObject(hbm);
         let _ = DeleteDC(hdc_mem);
         ReleaseDC(None, hdc_screen);
+
+        blt_res?;
+        if ps_err {
+            anyhow::bail!("GetDIBits failed capturing screen pixels");
+        }
 
         // Convert BGRA -> RGBA
         for px in bgra.chunks_exact_mut(4) {
@@ -93,7 +105,8 @@ pub fn capture_screen_jpeg() -> anyhow::Result<Vec<u8>> {
 /// Capture a single webcam frame as JPEG (uses ffmpeg DirectShow if available,
 /// falling back to a screen capture if no webcam CLI is present).
 pub fn capture_camera_jpeg() -> anyhow::Result<Vec<u8>> {
-    let tmp = std::env::temp_dir().join("jarvis_cam_frame.jpg");
+    let uniq = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("jarvis_cam_{}_{uniq}.jpg", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
 
     // Try ffmpeg dshow capture if ffmpeg is installed

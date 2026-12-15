@@ -1,7 +1,6 @@
 //! 1:1 port of `actions/computer_control.py` (all 20 direct mouse/keyboard/vision/data actions).
 
 use std::path::PathBuf;
-use std::thread;
 use std::time::Duration;
 
 use rand::seq::SliceRandom;
@@ -140,10 +139,11 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
     match action.as_str() {
         "type" => {
             let txt = s("text");
-            thread::sleep(Duration::from_millis(250));
-            win_input::type_unicode(&txt, 25);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let txt_clone = txt.clone();
+            let _ = tokio::task::spawn_blocking(move || win_input::type_unicode(&txt_clone, 25)).await;
             let prev: String = txt.chars().take(60).collect();
-            format!("Typed: {prev}{}", if txt.len() > 60 { "…" } else { "" })
+            format!("Typed: {prev}{}", if txt.chars().count() > 60 { "…" } else { "" })
         }
         "smart_type" => {
             let txt = s("text");
@@ -153,16 +153,18 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
                 .unwrap_or(true);
             if clear {
                 win_input::hotkey(&["ctrl", "a"]);
-                thread::sleep(Duration::from_millis(80));
+                tokio::time::sleep(Duration::from_millis(80)).await;
                 win_input::press_key("delete");
-                thread::sleep(Duration::from_millis(80));
+                tokio::time::sleep(Duration::from_millis(80)).await;
             }
-            if txt.len() > 20 {
-                win_input::paste_text(&txt);
+            if txt.chars().count() > 20 {
+                let tc = txt.clone();
+                let _ = tokio::task::spawn_blocking(move || win_input::paste_text(&tc)).await;
                 let prev: String = txt.chars().take(60).collect();
-                format!("Smart-typed (clipboard): {prev}…")
+                format!("Smart-typed (clipboard): {prev}{}", if txt.chars().count() > 60 { "…" } else { "" })
             } else {
-                win_input::type_unicode(&txt, 30);
+                let tc = txt.clone();
+                let _ = tokio::task::spawn_blocking(move || win_input::type_unicode(&tc, 30)).await;
                 let prev: String = txt.chars().take(60).collect();
                 format!("Smart-typed: {prev}")
             }
@@ -247,14 +249,15 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
         }
         "copy" => {
             win_input::hotkey(&["ctrl", "c"]);
-            thread::sleep(Duration::from_millis(180));
+            tokio::time::sleep(Duration::from_millis(180)).await;
             win_input::clipboard_get().unwrap_or_else(|_| "(clipboard unavailable)".into())
         }
         "paste" => {
             let txt = s("text");
-            win_input::paste_text(&txt);
+            let tc = txt.clone();
+            let _ = tokio::task::spawn_blocking(move || win_input::paste_text(&tc)).await;
             let prev: String = txt.chars().take(60).collect();
-            format!("Pasted: {prev}{}", if txt.len() > 60 { "…" } else { "" })
+            format!("Pasted: {prev}{}", if txt.chars().count() > 60 { "…" } else { "" })
         }
         "screenshot" => {
             let dest = safe_screenshot_path(params.get("path").and_then(|v| v.as_str()));
@@ -279,7 +282,7 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
             let desc = s("description");
             match screen_find_coords(&desc).await {
                 Ok(Some((x, y))) => {
-                    thread::sleep(Duration::from_millis(180));
+                    tokio::time::sleep(Duration::from_millis(180)).await;
                     win_input::mouse_click(Some(x), Some(y), false, false);
                     format!("Clicked '{desc}' at ({x}, {y})")
                 }
@@ -298,14 +301,17 @@ pub async fn run(params: &Value, ui: &UiBridge) -> String {
         }
         "clear_field" => {
             win_input::hotkey(&["ctrl", "a"]);
-            thread::sleep(Duration::from_millis(100));
+            tokio::time::sleep(Duration::from_millis(100)).await;
             win_input::press_key("delete");
             "Field cleared".to_string()
         }
         "focus_window" => {
             let title = s("title");
-            win_input::focus_window_by_title(&title);
-            format!("Focused window: {title}")
+            if win_input::focus_window_by_title(&title) {
+                format!("Focused window: {title}")
+            } else {
+                format!("Could not find a window matching '{title}'.")
+            }
         }
         "random_data" => {
             let dtype = {

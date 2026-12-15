@@ -15,51 +15,52 @@ use crate::memory::config_manager;
 use crate::telegram::TelegramStatus;
 use crate::ui::animations::SlideAnim;
 use crate::ui::theme::{
-    color_to_hex, hex_rgb, hsv_to_rgb, is_christmas_preset, preset_palette, rgb_to_hsv,
-    with_alpha, Palette, PRESETS,
+    classic_jarvis_palette, color_to_hex, hex_rgb, hsv_to_rgb, rgb_to_hsv, with_alpha, Palette,
+    DEFAULT_UI_COLOR,
 };
 
 pub struct CustomizeState {
     pub anim: SlideAnim,
     pub asst_name: String,
     pub user_name: String,
-    pub selected_preset: String,
+    pub christmas_enabled: bool,
     pub custom_hex: String,
-    pub custom_color_active: bool,
-    pub orig_preset: String,
+    pub orig_christmas: bool,
     pub orig_hex: String,
-    pub orig_custom_active: bool,
     pub hue: f32,
 }
 
 impl CustomizeState {
-    pub fn new(preset: &str, pal: &Palette) -> Self {
+    pub fn new(christmas_enabled: bool, pal: &Palette) -> Self {
         let (h, _, _) = rgb_to_hsv(pal.pri);
         let hex = color_to_hex(pal.pri);
         Self {
             anim: SlideAnim::new(0.24),
             asst_name: config_manager::get_assistant_name(),
             user_name: config_manager::get_user_name(),
-            selected_preset: preset.to_string(),
+            christmas_enabled,
             custom_hex: hex.clone(),
-            custom_color_active: false,
-            orig_preset: preset.to_string(),
+            orig_christmas: christmas_enabled,
             orig_hex: hex,
-            orig_custom_active: false,
             hue: h,
         }
     }
 
-    pub fn open(&mut self, current_preset: &str, current_pal: &Palette, is_custom: bool) {
+    pub fn open(&mut self, christmas_enabled: bool, current_hex: &str) {
         self.asst_name = config_manager::get_assistant_name();
         self.user_name = config_manager::get_user_name();
-        self.selected_preset = current_preset.to_string();
-        self.orig_preset = current_preset.to_string();
-        self.custom_hex = color_to_hex(current_pal.pri);
-        self.orig_hex = self.custom_hex.clone();
-        self.custom_color_active = is_custom;
-        self.orig_custom_active = is_custom;
-        self.hue = rgb_to_hsv(current_pal.pri).0;
+        self.christmas_enabled = christmas_enabled;
+        self.orig_christmas = christmas_enabled;
+        let hex = if hex_rgb(current_hex).is_some() {
+            current_hex.to_lowercase()
+        } else {
+            DEFAULT_UI_COLOR.to_string()
+        };
+        self.custom_hex = hex.clone();
+        self.orig_hex = hex;
+        if let Some(c) = hex_rgb(&self.custom_hex) {
+            self.hue = rgb_to_hsv(c).0;
+        }
         self.anim.set_open(true);
     }
 }
@@ -67,24 +68,35 @@ impl CustomizeState {
 pub enum CustomizeAction {
     None,
     Preview {
-        preset: String,
         palette: Palette,
+        hex: String,
         christmas: bool,
     },
     Apply {
         asst_name: String,
         user_name: String,
-        preset: String,
         palette: Palette,
         hex: String,
-        is_custom: bool,
         christmas: bool,
     },
     Cancel {
-        preset: String,
         palette: Palette,
+        hex: String,
         christmas: bool,
     },
+}
+
+fn build_accent_palette(hex: &str) -> Palette {
+    let base = classic_jarvis_palette();
+    if let Some(c) = hex_rgb(hex) {
+        if hex.eq_ignore_ascii_case(DEFAULT_UI_COLOR) {
+            base
+        } else {
+            base.with_custom_accent(c)
+        }
+    } else {
+        base
+    }
 }
 
 pub fn show_customize_overlay(
@@ -111,21 +123,15 @@ pub fn show_customize_overlay(
         );
         if resp.clicked() {
             st.anim.set_open(false);
-            let mut orig_pal = preset_palette(&st.orig_preset);
-            if st.orig_custom_active {
-                if let Some(c) = hex_rgb(&st.orig_hex) {
-                    orig_pal = orig_pal.with_custom_accent(c);
-                }
-            }
             action = CustomizeAction::Cancel {
-                preset: st.orig_preset.clone(),
-                palette: orig_pal,
-                christmas: is_christmas_preset(&st.orig_preset),
+                palette: build_accent_palette(&st.orig_hex),
+                hex: st.orig_hex.clone(),
+                christmas: st.orig_christmas,
             };
         }
     });
 
-    let card_w = 450.0;
+    let card_w = 430.0;
     let card_h = 540.0;
     let slide_y = (1.0 - e) * 24.0;
     let pos = pos2(
@@ -141,7 +147,7 @@ pub fn show_customize_overlay(
             let frame = egui::Frame::none()
                 .fill(with_alpha(pal.dark, alpha))
                 .stroke(Stroke::new(1.5_f32, with_alpha(pal.border_b, alpha)))
-                .rounding(Rounding::same(10.0))
+                .rounding(Rounding::same(8.0))
                 .inner_margin(egui::Margin::same(22.0));
 
             frame.show(ui, |ui| {
@@ -151,19 +157,19 @@ pub fn show_customize_overlay(
                         egui::RichText::new("⚙   CUSTOMISE ASSISTANT")
                             .monospace()
                             .strong()
-                            .size(15.0)
+                            .size(14.5)
                             .color(with_alpha(pal.pri, alpha)),
                     );
                 });
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(8.0);
 
                 ui.label(
                     egui::RichText::new("ASSISTANT NAME")
                         .monospace()
-                        .size(10.5)
-                        .color(with_alpha(pal.text_med, alpha)),
+                        .size(10.0)
+                        .color(with_alpha(pal.text_dim, alpha)),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut st.asst_name)
@@ -175,73 +181,92 @@ pub fn show_customize_overlay(
                 ui.label(
                     egui::RichText::new("YOUR NAME  (leave blank for default sir / efendim)")
                         .monospace()
-                        .size(10.5)
-                        .color(with_alpha(pal.text_med, alpha)),
+                        .size(10.0)
+                        .color(with_alpha(pal.text_dim, alpha)),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut st.user_name)
                         .desired_width(f32::INFINITY)
                         .font(FontId::monospace(13.0)),
                 );
-                ui.add_space(12.0);
+                ui.add_space(10.0);
 
+                // Theme Mode: Classic JARVIS vs Rebuilt Christmas Theme
                 ui.label(
-                    egui::RichText::new("❄  HOLIDAY THEME")
+                    egui::RichText::new("THEME MODE")
                         .monospace()
-                        .strong()
-                        .size(11.0)
-                        .color(with_alpha(pal.acc, alpha)),
+                        .size(10.0)
+                        .color(with_alpha(pal.text_dim, alpha)),
                 );
                 ui.add_space(4.0);
-
                 ui.horizontal(|ui| {
-                    let bw = ((card_w - 44.0) - 18.0) / 4.0;
-                    for meta in PRESETS {
-                        let active = st.selected_preset == meta.id;
+                    let half = ((card_w - 44.0) - 8.0) * 0.5;
+                    for (lbl, is_xmas) in [
+                        ("◈  CLASSIC JARVIS", false),
+                        ("❄  CHRISTMAS THEME", true),
+                    ] {
+                        let active = st.christmas_enabled == is_xmas;
                         let btn = egui::Button::new(
-                            egui::RichText::new(format!("{} {}", meta.badge, meta.name))
+                            egui::RichText::new(lbl)
                                 .monospace()
+                                .strong()
                                 .size(10.5)
-                                .color(if active { Color32::WHITE } else { pal.text_med }),
+                                .color(if active { pal.pri } else { pal.text_med }),
                         )
-                        .fill(if active {
-                            with_alpha(meta.preview, 75)
-                        } else {
-                            pal.panel2
-                        })
+                        .fill(if active { pal.pri_gho } else { pal.panel2 })
                         .stroke(Stroke::new(
-                            if active { 1.6_f32 } else { 1.0_f32 },
-                            if active { meta.preview } else { pal.border },
+                            if active { 1.5_f32 } else { 1.0_f32 },
+                            if active { pal.pri } else { pal.border },
                         ))
-                        .min_size(vec2(bw, 32.0));
-
+                        .min_size(vec2(half, 32.0));
                         if ui.add(btn).clicked() {
-                            st.selected_preset = meta.id.to_string();
-                            st.custom_color_active = false;
-                            let new_pal = preset_palette(meta.id);
-                            st.custom_hex = color_to_hex(new_pal.pri);
-                            st.hue = rgb_to_hsv(new_pal.pri).0;
+                            st.christmas_enabled = is_xmas;
                             action = CustomizeAction::Preview {
-                                preset: st.selected_preset.clone(),
-                                palette: new_pal,
-                                christmas: meta.is_christmas,
+                                palette: build_accent_palette(&st.custom_hex),
+                                hex: st.custom_hex.clone(),
+                                christmas: st.christmas_enabled,
                             };
                         }
                     }
                 });
 
-                ui.add_space(12.0);
-                ui.label(
-                    egui::RichText::new("UI COLOUR — drag the wheel")
-                        .monospace()
-                        .size(10.5)
-                        .color(with_alpha(pal.text_med, alpha)),
-                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("UI COLOUR  —  drag the handle")
+                            .monospace()
+                            .size(10.0)
+                            .color(with_alpha(pal.text_dim, alpha)),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let def_btn = egui::Button::new(
+                            egui::RichText::new("DEFAULT")
+                                .monospace()
+                                .strong()
+                                .size(9.5)
+                                .color(pal.text_med),
+                        )
+                        .fill(pal.panel2)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .min_size(vec2(66.0, 20.0));
+                        if ui.add(def_btn).clicked() {
+                            st.custom_hex = DEFAULT_UI_COLOR.to_string();
+                            if let Some(c) = hex_rgb(DEFAULT_UI_COLOR) {
+                                st.hue = rgb_to_hsv(c).0;
+                            }
+                            action = CustomizeAction::Preview {
+                                palette: build_accent_palette(&st.custom_hex),
+                                hex: st.custom_hex.clone(),
+                                christmas: st.christmas_enabled,
+                            };
+                        }
+                    });
+                });
                 ui.add_space(6.0);
 
-                // Interactive HSV HueWheel
+                // Interactive HSV HueWheel (`ui.py` lines 1151-1240)
                 ui.vertical_centered(|ui| {
-                    let wheel_sz = 134.0;
+                    let wheel_sz = 142.0;
                     let (wrect, wresp) =
                         ui.allocate_exact_size(vec2(wheel_sz, wheel_sz), Sense::click_and_drag());
                     let wp = ui.painter();
@@ -265,28 +290,27 @@ pub fn show_customize_overlay(
                         );
                     }
 
-                    let picked = hsv_to_rgb(st.hue, 0.85, 1.0);
+                    let picked = hex_rgb(&st.custom_hex)
+                        .unwrap_or_else(|| hsv_to_rgb(st.hue, 1.0, 1.0));
                     wp.circle_filled(wcenter, inner_r * 0.78, picked);
+                    wp.circle_stroke(wcenter, inner_r * 0.78, Stroke::new(1.0_f32, pal.border_b));
 
                     let handle_ang = st.hue * TAU;
                     let hpos = wcenter + vec2(handle_ang.cos(), handle_ang.sin()) * ring_r;
-                    wp.circle_filled(hpos, 7.0, Color32::WHITE);
-                    wp.circle_stroke(hpos, 7.0, Stroke::new(2.0_f32, Color32::BLACK));
+                    wp.circle_filled(hpos, 7.5, Color32::WHITE);
+                    wp.circle_stroke(hpos, 7.5, Stroke::new(2.0_f32, Color32::from_rgb(0, 6, 10)));
 
                     if wresp.dragged() || wresp.clicked() {
                         if let Some(mp) = wresp.interact_pointer_pos() {
                             let d = mp - wcenter;
                             let ang = d.y.atan2(d.x).rem_euclid(TAU);
                             st.hue = ang / TAU;
-                            let col = hsv_to_rgb(st.hue, 0.85, 1.0);
+                            let col = hsv_to_rgb(st.hue, 1.0, 1.0);
                             st.custom_hex = color_to_hex(col);
-                            st.custom_color_active = true;
-                            let new_pal =
-                                preset_palette(&st.selected_preset).with_custom_accent(col);
                             action = CustomizeAction::Preview {
-                                preset: st.selected_preset.clone(),
-                                palette: new_pal,
-                                christmas: is_christmas_preset(&st.selected_preset),
+                                palette: build_accent_palette(&st.custom_hex),
+                                hex: st.custom_hex.clone(),
+                                christmas: st.christmas_enabled,
                             };
                         }
                     }
@@ -301,17 +325,15 @@ pub fn show_customize_overlay(
                 if hex_resp.changed() {
                     if let Some(col) = hex_rgb(&st.custom_hex) {
                         st.hue = rgb_to_hsv(col).0;
-                        st.custom_color_active = true;
-                        let new_pal = preset_palette(&st.selected_preset).with_custom_accent(col);
                         action = CustomizeAction::Preview {
-                            preset: st.selected_preset.clone(),
-                            palette: new_pal,
-                            christmas: is_christmas_preset(&st.selected_preset),
+                            palette: build_accent_palette(&st.custom_hex),
+                            hex: st.custom_hex.trim().to_lowercase(),
+                            christmas: st.christmas_enabled,
                         };
                     }
                 }
 
-                ui.add_space(14.0);
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     let half = ((card_w - 44.0) - 10.0) * 0.5;
                     let apply_btn = egui::Button::new(
@@ -326,20 +348,17 @@ pub fn show_customize_overlay(
 
                     if ui.add(apply_btn).clicked() {
                         st.anim.set_open(false);
-                        let mut final_pal = preset_palette(&st.selected_preset);
-                        if st.custom_color_active {
-                            if let Some(c) = hex_rgb(&st.custom_hex) {
-                                final_pal = final_pal.with_custom_accent(c);
-                            }
-                        }
+                        let norm_hex = if hex_rgb(&st.custom_hex).is_some() {
+                            st.custom_hex.trim().to_lowercase()
+                        } else {
+                            DEFAULT_UI_COLOR.to_string()
+                        };
                         action = CustomizeAction::Apply {
                             asst_name: st.asst_name.clone(),
                             user_name: st.user_name.clone(),
-                            preset: st.selected_preset.clone(),
-                            palette: final_pal,
-                            hex: st.custom_hex.clone(),
-                            is_custom: st.custom_color_active,
-                            christmas: is_christmas_preset(&st.selected_preset),
+                            palette: build_accent_palette(&norm_hex),
+                            hex: norm_hex,
+                            christmas: st.christmas_enabled,
                         };
                     }
 
@@ -354,16 +373,10 @@ pub fn show_customize_overlay(
 
                     if ui.add(cancel_btn).clicked() {
                         st.anim.set_open(false);
-                        let mut orig_pal = preset_palette(&st.orig_preset);
-                        if st.orig_custom_active {
-                            if let Some(c) = hex_rgb(&st.orig_hex) {
-                                orig_pal = orig_pal.with_custom_accent(c);
-                            }
-                        }
                         action = CustomizeAction::Cancel {
-                            preset: st.orig_preset.clone(),
-                            palette: orig_pal,
-                            christmas: is_christmas_preset(&st.orig_preset),
+                            palette: build_accent_palette(&st.orig_hex),
+                            hex: st.orig_hex.clone(),
+                            christmas: st.orig_christmas,
                         };
                     }
                 });

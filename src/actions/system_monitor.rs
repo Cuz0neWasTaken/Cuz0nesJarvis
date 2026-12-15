@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use sysinfo::{Networks, System};
+use sysinfo::{Components, Networks, ProcessesToUpdate, System};
 
 const COOLDOWN_SECS: u64 = 300;
 const CPU_STREAK_REQ: u32 = 3;
@@ -113,8 +113,38 @@ pub fn format_uptime_hhmm(secs: u64) -> String {
     format!("{h:02}:{m:02}")
 }
 
+fn read_cpu_temp_c(components: &mut Components) -> f32 {
+    components.refresh();
+    let mut best_cpu = -1.0f32;
+    let mut best_any = -1.0f32;
+    for comp in components.iter() {
+        let t = comp.temperature();
+        if !(1.0..=125.0).contains(&t) {
+            continue;
+        }
+        let lbl = comp.label().to_ascii_lowercase();
+        if lbl.contains("cpu")
+            || lbl.contains("package")
+            || lbl.contains("core")
+            || lbl.contains("tctl")
+            || lbl.contains("tdie")
+            || lbl.contains("acpi")
+            || lbl.contains("tz")
+        {
+            best_cpu = best_cpu.max(t);
+        }
+        best_any = best_any.max(t);
+    }
+    if best_cpu > 0.0 {
+        best_cpu
+    } else {
+        best_any
+    }
+}
+
 pub fn get_system_status_json() -> Value {
     let mut sys = System::new_all();
+    let mut comps = Components::new_with_refreshed_list();
     std::thread::sleep(Duration::from_millis(200));
     sys.refresh_cpu_usage();
     sys.refresh_memory();
@@ -130,6 +160,7 @@ pub fn get_system_status_json() -> Value {
     let used_gb = ((used_b / 1_073_741_824.0) * 10.0).round() / 10.0;
     let total_gb = ((total_b / 1_073_741_824.0) * 10.0).round() / 10.0;
     let gpu = query_nvml_gpu_percent();
+    let temp = read_cpu_temp_c(&mut comps);
     let up = System::uptime();
     let h = up / 3600;
     let m = (up % 3600) / 60;
@@ -140,7 +171,7 @@ pub fn get_system_status_json() -> Value {
         "ram_percent": ram_pct,
         "ram_used_gb": used_gb,
         "ram_total_gb": total_gb,
-        "cpu_temp_c": Value::Null,
+        "cpu_temp_c": if temp >= 0.0 { json!((temp * 10.0).round() / 10.0) } else { Value::Null },
         "gpu_percent": if gpu >= 0.0 { json!((gpu * 10.0).round() / 10.0) } else { Value::Null },
         "uptime": format!("{h}h {m}m"),
         "process_count": procs
@@ -150,6 +181,7 @@ pub fn get_system_status_json() -> Value {
 pub struct LiveMetricsSampler {
     sys: System,
     nets: Networks,
+    comps: Components,
     last_t: Instant,
 }
 
@@ -158,11 +190,13 @@ impl LiveMetricsSampler {
         let mut sys = System::new();
         sys.refresh_cpu_usage();
         sys.refresh_memory();
-        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        sys.refresh_processes(ProcessesToUpdate::All, true);
         let nets = Networks::new_with_refreshed_list();
+        let comps = Components::new_with_refreshed_list();
         Self {
             sys,
             nets,
+            comps,
             last_t: Instant::now(),
         }
     }
@@ -170,7 +204,7 @@ impl LiveMetricsSampler {
     pub fn sample(&mut self) -> SysSnapshot {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
-        self.sys.refresh_processes(sysinfo::ProcessesToUpdate::All, false);
+        self.sys.refresh_processes(ProcessesToUpdate::All, true);
         self.nets.refresh();
 
         let dt = self.last_t.elapsed().as_secs_f32().max(0.05);
@@ -197,7 +231,7 @@ impl LiveMetricsSampler {
             mem_total_gb: total_b / 1_073_741_824.0,
             net_mb_s,
             gpu_percent: query_nvml_gpu_percent(),
-            cpu_temp_c: -1.0,
+            cpu_temp_c: read_cpu_temp_c(&mut self.comps),
             uptime: format_uptime_hhmm(System::uptime()),
             process_count: self.sys.processes().len(),
         }
@@ -206,6 +240,7 @@ impl LiveMetricsSampler {
 
 pub struct SystemMonitor {
     sys: System,
+    comps: Components,
     thresholds: HashMap<&'static str, f32>,
     last_alert: HashMap<&'static str, Instant>,
     cpu_streak: u32,
@@ -225,8 +260,10 @@ impl SystemMonitor {
         let mut sys = System::new();
         sys.refresh_cpu_usage();
         sys.refresh_memory();
+        let comps = Components::new_with_refreshed_list();
         Self {
             sys,
+            comps,
             thresholds,
             last_alert: HashMap::new(),
             cpu_streak: 0,
@@ -252,6 +289,7 @@ impl SystemMonitor {
             0.0
         };
         let gpu = query_nvml_gpu_percent();
+        let temp = read_cpu_temp_c(&mut self.comps);
 
         let mut alerts = Vec::new();
         let now = Instant::now();
@@ -274,6 +312,13 @@ impl SystemMonitor {
                 "[SYSTEM_ALERT] RAM is at {ram:.0}% — nearly exhausted. Warn the user in their language and suggest freeing memory."
             ));
             self.last_alert.insert("ram", now);
+        }
+
+        if temp >= 0.0 && temp >= self.thresholds["temp"] && self.can_alert("temp") {
+            alerts.push(format!(
+                "[SYSTEM_ALERT] CPU temperature is high ({temp:.0}°C). Warn the user in their language and suggest checking cooling."
+            ));
+            self.last_alert.insert("temp", now);
         }
 
         if gpu >= 0.0 && gpu >= self.thresholds["gpu"] && self.can_alert("gpu") {

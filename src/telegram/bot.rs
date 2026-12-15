@@ -298,7 +298,7 @@ impl TelegramHandle {
                     }
                 }
                 Err(e) => {
-                    let msg = format!("{e}");
+                    let msg = format!("{e}").replace(&token, "<BOT_TOKEN>");
                     {
                         let mut st = self.state.lock();
                         st.connected = false;
@@ -350,7 +350,7 @@ impl TelegramHandle {
                         }
                     }
                     Err(e) => {
-                        let emsg = format!("{e}");
+                        let emsg = format!("{e}").replace(&token, "<BOT_TOKEN>");
                         self.state.lock().last_error = emsg.clone();
                         if emsg.contains("401") || emsg.contains("409") {
                             self.state.lock().connected = false;
@@ -1427,6 +1427,26 @@ impl TelegramHandle {
                 };
                 let _ = send_text_chunked(client, token, chat_id, &body, None).await;
             }
+            ParsedCommand::LockIn => {
+                self.ui.set_lock_in_mode(true);
+                self.ui
+                    .write_log("[Telegram]: LOCK IN MODE ENGAGED — UI set to full red.");
+                let _ = send_text_chunked(client, token, chat_id, "At your service, sir.", None)
+                    .await;
+            }
+            ParsedCommand::UnlockIn => {
+                self.ui.set_lock_in_mode(false);
+                self.ui
+                    .write_log("[Telegram]: Lock in mode deactivated — standard UI restored.");
+                let _ = send_text_chunked(
+                    client,
+                    token,
+                    chat_id,
+                    "Lock in mode deactivated. Standard UI restored.",
+                    None,
+                )
+                .await;
+            }
             ParsedCommand::Unpair => {
                 config_manager::remove_telegram_allowed_chat(chat_id);
                 self.ui
@@ -1496,6 +1516,8 @@ pub enum ParsedCommand {
     QuitJarvis(bool),
     CancelAction,
     Logs,
+    LockIn,
+    UnlockIn,
     Unpair,
     NaturalLanguage(String),
 }
@@ -1600,6 +1622,8 @@ pub fn parse_slash_command(raw: &str) -> ParsedCommand {
         "/quitjarvis" | "/exitjarvis" => ParsedCommand::QuitJarvis(is_confirm_arg(&rest)),
         "/cancel" => ParsedCommand::CancelAction,
         "/logs" => ParsedCommand::Logs,
+        "/lockin" => ParsedCommand::LockIn,
+        "/unlockin" => ParsedCommand::UnlockIn,
         "/unpair" => ParsedCommand::Unpair,
         "/say" => {
             if rest.is_empty() {
@@ -1761,6 +1785,8 @@ async fn tg_set_my_commands(client: &reqwest::Client, token: &str) -> anyhow::Re
             { "command": "interrupt", "description": "Stop JARVIS speaking" },
             { "command": "logs", "description": "View recent Activity Log" },
             { "command": "lock", "description": "Lock Windows screen" },
+            { "command": "lockin", "description": "Enter Lock In Mode (full red UI)" },
+            { "command": "unlockin", "description": "Exit Lock In Mode" },
             { "command": "screenoff", "description": "Turn off PC display" },
             { "command": "sleep", "description": "Put PC to sleep (confirm)" },
             { "command": "restart", "description": "Restart PC (confirm)" },

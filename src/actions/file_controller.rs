@@ -162,10 +162,10 @@ pub fn run(params: &Value, ui: &UiBridge) -> String {
                     continue;
                 }
                 if p.is_dir() {
-                    lines.push(format!("📁 {n}/"));
+                    lines.push(format!("[DIR] {n}/"));
                 } else {
                     let sz = p.metadata().map(|m| m.len()).unwrap_or(0);
-                    lines.push(format!("📄 {n} ({})", format_size(sz as f64)));
+                    lines.push(format!("[FILE] {n} ({})", format_size(sz as f64)));
                 }
             }
             let dir_name = target
@@ -250,7 +250,22 @@ pub fn run(params: &Value, ui: &UiBridge) -> String {
             if let Some(p) = dst.parent() {
                 let _ = fs::create_dir_all(p);
             }
-            match fs::rename(&target, &dst) {
+            let move_res = match fs::rename(&target, &dst) {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    // Cross-drive move fallback (EXDEV): copy then remove source only on success.
+                    if target.is_dir() {
+                        copy_dir_recursive(&target, &dst)
+                            .and_then(|_| fs::remove_dir_all(&target).map_err(Into::into))
+                    } else {
+                        fs::copy(&target, &dst)
+                            .map(|_| ())
+                            .and_then(|_| fs::remove_file(&target))
+                            .map_err(Into::into)
+                    }
+                }
+            };
+            match move_res {
                 Ok(()) => format!(
                     "Moved: {} → {}/",
                     target.file_name().and_then(|s| s.to_str()).unwrap_or(""),
@@ -312,10 +327,16 @@ pub fn run(params: &Value, ui: &UiBridge) -> String {
             if new_name.is_empty() {
                 return "No new name provided.".to_string();
             }
+            if new_name.contains(['/', '\\', '\0']) || new_name.contains("..") {
+                return "Invalid file name (cannot contain path separators or '..').".to_string();
+            }
             if !target.exists() {
                 return format!("Not found: {}", target.display());
             }
             let new_path = target.with_file_name(new_name);
+            if !is_within_home(&new_path) {
+                return format!("Access denied: {}", new_path.display());
+            }
             if new_path.exists() {
                 return format!("A file named '{new_name}' already exists here.");
             }
@@ -418,7 +439,7 @@ pub fn run(params: &Value, ui: &UiBridge) -> String {
                                     .map(|x| x.display().to_string())
                                     .unwrap_or_default();
                                 results.push(format!(
-                                    "📄 {fname} ({}) — {parent}",
+                                    "[FILE] {fname} ({}) — {parent}",
                                     format_size(sz as f64)
                                 ));
                                 if results.len() >= max_res {

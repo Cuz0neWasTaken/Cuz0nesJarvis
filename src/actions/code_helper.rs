@@ -2,15 +2,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Local;
 use serde_json::Value;
 
 use crate::actions::screen_processor::capture_screen_png_with_size;
 use crate::core::gemini_rest::{self, MODEL_FLASH};
-use crate::core::paths::{configure_hidden, desktop_dir, find_python};
+use crate::core::paths::{configure_hidden_tokio, desktop_dir, find_python};
 use crate::ui::UiBridge;
 
 fn ext_for_lang(lang: &str) -> &'static str {
@@ -74,7 +74,7 @@ fn has_error(output: &str) -> bool {
     .any(|k| lo.contains(k))
 }
 
-fn run_file(path: &Path, args: &[String]) -> String {
+async fn run_file(path: &Path, args: &[String]) -> String {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -93,8 +93,9 @@ fn run_file(path: &Path, args: &[String]) -> String {
         "php" => ("php".into(), vec![]),
         _ => return format!("No interpreter for .{ext}."),
     };
-    let mut cmd = Command::new(&prog);
-    configure_hidden(&mut cmd);
+    let mut cmd = tokio::process::Command::new(&prog);
+    configure_hidden_tokio(&mut cmd);
+    cmd.kill_on_drop(true);
     if let Some(dir) = path.parent() {
         cmd.current_dir(dir);
     }
@@ -105,8 +106,8 @@ fn run_file(path: &Path, args: &[String]) -> String {
     for a in args {
         cmd.arg(a);
     }
-    match cmd.output() {
-        Ok(o) => {
+    match tokio::time::timeout(Duration::from_secs(20), cmd.output()).await {
+        Ok(Ok(o)) => {
             let so = String::from_utf8_lossy(&o.stdout).trim().to_string();
             let se = String::from_utf8_lossy(&o.stderr).trim().to_string();
             let mut parts = Vec::new();
@@ -122,11 +123,13 @@ fn run_file(path: &Path, args: &[String]) -> String {
                 parts.join("\n\n")
             }
         }
-        Err(_) => format!("Interpreter not found: {prog}."),
+        Ok(Err(_)) => format!("Interpreter not found: {prog}."),
+        Err(_) => format!("Execution timed out after 20s ({}).", path.display()),
     }
 }
 
 pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send + Sync>) -> String {
+    let _ = speak; // Gemini Live already speaks the tool response.
     let mut action = params
         .get("action")
         .and_then(|v| v.as_str())
@@ -257,7 +260,7 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
             if file_path.is_empty() || !Path::new(&file_path).is_file() {
                 return format!("File not found: {file_path}");
             }
-            run_file(Path::new(&file_path), &cli_args)
+            run_file(Path::new(&file_path), &cli_args).await
         }
         "build" => {
             if desc.is_empty() {
@@ -268,25 +271,19 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
             );
             let mut code = match gemini_rest::generate_text(MODEL_FLASH, &prompt, None).await {
                 Ok(t) => gemini_rest::strip_code_fences(&t),
-                Err(e) => {
-                    let msg = format!("Code generation failed: {e}");
-                    speak(msg.clone());
-                    return msg;
-                }
+                Err(e) => return format!("Code generation failed: {e}"),
             };
             let dest = resolve_save_path(output_path, &lang);
             let _ = fs::write(&dest, &code);
             let mut last_out = String::new();
             for attempt in 1..=3 {
-                last_out = run_file(&dest, &cli_args);
+                last_out = run_file(&dest, &cli_args).await;
                 if !has_error(&last_out) {
-                    let msg = format!(
+                    return format!(
                         "Build complete, sir. The code is working after {attempt} attempt{}. Saved to {}.\n\nOutput:\n{last_out}",
                         if attempt > 1 { "s" } else { "" },
                         dest.display()
                     );
-                    speak(msg.clone());
-                    return msg;
                 }
                 let err_slice: String = last_out.chars().take(2000).collect();
                 let fix_prompt = format!(
@@ -298,12 +295,10 @@ pub async fn run(params: &Value, ui: &UiBridge, speak: Arc<dyn Fn(String) + Send
                 }
             }
             let short_err: String = last_out.chars().take(200).collect();
-            let msg = format!(
+            format!(
                 "I was unable to build a working version after 3 attempts, sir. The last error was: {short_err}\n\nLast code saved to: {}",
                 dest.display()
-            );
-            speak(msg.clone());
-            msg
+            )
         }
         "optimize" => {
             let code = if !inline_code.is_empty() {
