@@ -1,4 +1,4 @@
-# Push a tag like v1.0.1 and GitHub builds the .exe and publishes the release.
+# Push a tag like v2.0.0 and GitHub builds the Rust Jarvis.exe and publishes the release.
 name: Release
 on:
   push:
@@ -10,21 +10,35 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Check the tag matches core/version.py
-        shell: bash
-        run: |
-          v=$(python -c "from core.version import APP_VERSION as v; print(v)")
-          test "v$v" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME but APP_VERSION is $v"; exit 1; }
-      - run: pip install -r requirements-build.txt
-      - run: python build.py
-      - name: Smoke test the .exe
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check the tag matches src/core/version.rs
         shell: pwsh
         run: |
-          $p = Start-Process dist/Jarvis.exe --selftest -Wait -PassThru
-          Get-Content "$env:LOCALAPPDATA/Jarvis/jarvis.log" -ErrorAction SilentlyContinue
+          $content = Get-Content -Raw src/core/version.rs
+          if ($content -notmatch 'APP_VERSION:\s*&str\s*=\s*"([^"]+)"') {
+            Write-Error "Could not parse APP_VERSION from src/core/version.rs"
+            exit 1
+          }
+          $v = $Matches[1]
+          if ("v$v" -ne $env:GITHUB_REF_NAME) {
+            Write-Error "Tag $($env:GITHUB_REF_NAME) does not match APP_VERSION $v"
+            exit 1
+          }
+          Write-Host "Verified tag $($env:GITHUB_REF_NAME) matches APP_VERSION $v"
+      - name: Run unit tests
+        run: cargo test --release
+      - name: Build release binary
+        run: cargo build --release
+      - name: Package dist/Jarvis.exe and dist/Jarvis-source.zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\Jarvis.exe dist\Jarvis.exe -Force
+          Compress-Archive -Path src,assets,Cargo.toml,Cargo.lock,.github,RELEASE_NOTES.md -DestinationPath dist\Jarvis-source.zip -Force
+      - name: Smoke test Jarvis.exe
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\Jarvis.exe -ArgumentList "--selftest" -Wait -PassThru
           exit $p.ExitCode
       - name: Publish release
         env:
@@ -32,7 +46,7 @@ jobs:
         shell: bash
         run: |
           if [ -f RELEASE_NOTES.md ]; then
-            gh release create "$GITHUB_REF_NAME" dist/Jarvis.exe dist/Jarvis-source.zip --title "Jarvis $GITHUB_REF_NAME — Christmas UI & Smooth Animations" --notes-file RELEASE_NOTES.md
+            gh release create "$GITHUB_REF_NAME" dist/Jarvis.exe dist/Jarvis-source.zip --title "Jarvis $GITHUB_REF_NAME — Uncapped-FPS Rust Rewrite" --notes-file RELEASE_NOTES.md
           else
             gh release create "$GITHUB_REF_NAME" dist/Jarvis.exe dist/Jarvis-source.zip --title "Jarvis $GITHUB_REF_NAME" --generate-notes
           fi

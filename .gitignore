@@ -1,8 +1,13 @@
+# Never commit user secrets or local data
 config/api_keys.json
 config/certs/
 memory/long_term.json
-__pycache__/
-build/
+uploads/
+
+# Build & update artifacts
+target/
 dist/
-*.spec
+build/
+*.old
+*.new
 *.log

@@ -1,13 +1,17 @@
-## 🎄 JARVIS v1.0.1 — Christmas Theme & Smooth Animations Update
+## 🦀🎄 JARVIS v2.0.0 — Full 1:1 Uncapped-FPS Rust Rewrite
 
-### ✨ What's New in the UI
-- **Christmas Snow-Globe Orb:** Redesigned the core HUD orb into a glossy crimson snow-globe ornament with a metallic gold bauble cap, glowing Christmas star finial, orbiting evergreen holly wreath, 12 twinkling multi-color fairy lights, undulating Aurora Borealis northern lights, golden/candy-cane scanner arcs, and speaking snow-vortex stardust bursts.
-- **60 FPS Multi-Layer Snow & Crystalline Snowflakes:** Added a delta-time 3-layer parallax snowfall engine with rotating 6-fold dendritic snowflakes, gentle wind sway, speaking vortex swirls, a twinkling fairy-light garland across the top bar, and a click-through full-window snow overlay (with a one-click `❄ SNOWFALL: ON/OFF` toggle in Controls).
-- **Silky Sliding & Spring Animations:** Upgraded drawers, panels, and modals with `OutCubic`/`InCubic` easing and spring physics:
-  - Smooth slide + fade **Controls Quick Drawer**
-  - Smooth animated **Briefing / Content Panel** splitter slide
-  - Smooth slide-in **Clipboard Assistant Panel**
-  - Smooth fade + slide **Customise**, **Remote Control**, **Setup**, and **Camera Preview** overlays
-  - Smoothly interpolated **System Metric Bars**, **File Drop Zone** glow/snow-cap, **Activity Log** auto-scrolling, and smooth rounded-cap **Waveform Visualizer** (replacing jittery random bars)
-- **4 Live Holiday Theme Presets:** Switch anytime inside **Customise Assistant** between **❄ North Pole (Crimson & Gold)** (default), **🎄 Evergreen Pine & Frost**, **✦ Winter Wonderland**, and **◈ Classic J.A.R.V.I.S**, with instant 21-color live retheming across the entire interface and festive Christmas window/app icon.
-- **Web Dashboard Christmas Upgrade:** Added matching North Pole styling, twinkling garland, 60 FPS HTML5 canvas snowfall with crystalline snowflakes, spring-sliding message/file cards, and a persistent holiday toggle on both the login and main dashboard pages.
+### 🚀 Core Engine & Silent Pre-Launch Auto-Updater
+- **100% Native Rust Single Binary:** Rebuilt the entire JARVIS stack in Rust (~10–15 MB standalone `Jarvis.exe` vs ~203 MB Python bundle) with instant cold startup and low memory footprint.
+- **Mandatory Silent Pre-Launch Auto-Updater:** Whenever a newer `vX.Y.Z` GitHub release is published, `Jarvis.exe` automatically checks, downloads, verifies SHA-256 checksum, atomically swaps the executable with rollback protection, and relaunches directly into the new version **before JARVIS opens** — zero confirmation prompts and zero mid-session updates while JARVIS is open.
+
+### ✨ Uncapped-FPS GPU Christmas UI & Smooth Animations
+- **True Uncapped FPS (`vsync: false`):** Continuous GPU-accelerated OpenGL (`eframe`/`egui`) rendering with live FPS & frame-time telemetry in the footer and sub-millisecond `Instant` delta-time physics.
+- **Christmas Snow-Globe Orb:** Glossy crimson sphere with glass specular dome, metallic fluted gold ornament cap, luminous 8-point Bethlehem star finial, orbiting evergreen holly wreath with 12 twinkling fairy lights, Aurora Borealis northern lights, candy-cane & golden scanner arcs, stardust speech bursts, and a smooth 36-bar spring-interpolated waveform driven by live WASAPI audio RMS.
+- **Multi-Layer Snowfall & Sliding Animations:** Full-window click-through 3-layer parallax snow with 6-fold rotating crystalline snowflakes, twinkling top fairy-light garland, cubic-eased sliding Controls Drawer, sliding Briefing Content Panel, sliding Clipboard Assistant, fade+slide Setup/Customise/Remote QR/Camera overlays, 4 live-interpolated Holiday Theme presets + interactive HSV HueWheel, and smooth gradient Metric Bars.
+
+### 🔧 Full 1:1 Feature Parity
+- Native WASAPI 16 kHz mic / 24 kHz speaker audio (`cpal`) with instant `<20 ms` `[ESC]` interrupt.
+- Gemini Live (`BidiGenerateContent` v1beta) with all 22 exact tool declarations, morning briefing, vision injection, session summaries, system/topic/proactive monitors, and 100% compatible `api_keys.json` & `long_term.json`.
+- Built-in Axum Remote Web Dashboard (`:8000`) with exact AES-256-CBC command encryption, QR/PIN pairing, file sharing, phone audio streaming, and embedded Christmas web UI.
+- **Telegram Remote Control (Anywhere in the World, 35+ `/` Commands):** Built-in Telegram Bot API long-polling controller with one-time 6-digit `/pair <CODE>` chat allowlist authorization, full natural-language AI commands + automatic reply mirroring, Telegram voice-note transcription, photo/document uploads, interactive inline keyboard quick controls, and 35+ instant slash commands (`/time`, `/status`, `/weather`, `/news`, `/search`, `/ip`, `/clipboard`, `/remind`, `/screenshot`, `/camera`, `/open`, `/close`, `/youtube`, `/url`, `/volume`, `/volup`, `/voldown`, `/muteaudio`, `/playpause`, `/brightness`, `/darkmode`, `/wifi`, `/desktop`, `/type`, `/press`, `/files`, `/games`, `/mute`, `/unmute`, `/interrupt`, `/logs`, `/lock`, `/screenoff`, `/sleep`, `/restart`, `/shutdown`, `/cancelshutdown`, `/quitjarvis`, `/unpair`, `/help`) with 2-step confirmation buttons for power actions.
+- All 20 action modules ported 1:1 (App Launcher, Grounded Web Search, Weather, System Monitor w/ NVML GPU, Computer Settings w/ CoreAudio COM, Computer Control, Desktop Control, File Controller w/ Recycle Bin, File Processor for images/PDF/DOCX/PPTX/CSV/Excel/JSON/code/audio/video/ZIP, Screen/Camera Capture, CDP Browser Control, YouTube, Messaging, Task Scheduler Reminders, Proactive Engine, Background Monitor, Code Helper, Dev Agent, Flight Finder, and Steam/Epic Game Updater).
